@@ -484,6 +484,7 @@ class CtxForge:
                 include_history=include_history,
                 max_history_events=max_history_events,
                 max_memories=max_memories,
+                extra_metadata=options or None,
             )
 
         # --- controller mode ---
@@ -500,6 +501,7 @@ class CtxForge:
                 max_history_events=max_history_events,
                 expertise_id=expertise_id,
                 model=model,
+                extra_metadata=options or None,
             )
             if return_session:
                 session = await self._session_service.fetch(session_id=session_id, user_id=user_id)
@@ -517,6 +519,7 @@ class CtxForge:
             include_graph=include_graph,
             max_history_events=max_history_events,
             max_memories=max_memories,
+            extra_metadata=options or None,
         )
 
         # --- expertise enrichment ---
@@ -551,6 +554,7 @@ class CtxForge:
         include_graph: bool = True,
         max_history_events: Optional[int] = None,
         max_memories: Optional[int] = None,
+        extra_metadata: Optional[Dict[str, Any]] = None,
     ) -> Context:
         """Core context preparation logic (no expertise, no controller)."""
         start_time = time.time()
@@ -559,6 +563,7 @@ class CtxForge:
             user_input=user_input,
             user_id=user_id,
             session_id=session_id,
+            metadata=dict(extra_metadata) if extra_metadata else {},
         )
         mw_ctx.phase = "prepare_input"
         mw_ctx = await self._run_chain(self._prepare_chain, mw_ctx)
@@ -682,6 +687,7 @@ class CtxForge:
         include_history: bool = True,
         max_history_events: Optional[int] = None,
         max_memories: Optional[int] = None,
+        extra_metadata: Optional[Dict[str, Any]] = None,
     ) -> TwoStepInputs:
         """Internal: prepare inputs for the two-step fusion workflow."""
         kg_section = None
@@ -699,6 +705,7 @@ class CtxForge:
             include_graph=not bool(kg_section),
             max_history_events=max_history_events,
             max_memories=max_memories,
+            extra_metadata=extra_metadata,
         )
         mem_messages = [ChatMessage(role=m["role"], content=m["content"]) for m in mem_ctx.to_messages()]
 
@@ -720,6 +727,7 @@ class CtxForge:
         max_history_events: Optional[int] = None,
         expertise_id: Optional[str] = None,
         model: Optional[str] = None,
+        extra_metadata: Optional[Dict[str, Any]] = None,
     ) -> Context:
         """Internal: prepare context using the iterative retrieval controller."""
         if self._retrieval_controller_service is None or not getattr(self.config.retrieval_controller, "enabled", False):
@@ -731,6 +739,7 @@ class CtxForge:
             user_input=user_input,
             user_id=user_id,
             session_id=session_id,
+            metadata=dict(extra_metadata) if extra_metadata else {},
         )
         mw_ctx.phase = "prepare_input"
         mw_ctx = await self._run_chain(self._prepare_chain, mw_ctx)
@@ -803,7 +812,7 @@ class CtxForge:
             DeprecationWarning,
             stacklevel=2,
         )
-        return await self.prepare_context(
+        res = await self.prepare_context(
             session_id=session_id,
             user_id=user_id,
             user_input=user_input,
@@ -814,6 +823,8 @@ class CtxForge:
             max_memories=max_memories,
             return_two_step_inputs=True,
         )
+        assert isinstance(res, TwoStepInputs)
+        return res
 
     async def prepare_context_with_controller(
         self,
@@ -838,7 +849,7 @@ class CtxForge:
             DeprecationWarning,
             stacklevel=2,
         )
-        return await self.prepare_context(
+        res = await self.prepare_context(
             session_id=session_id,
             user_id=user_id,
             user_input=user_input,
@@ -850,6 +861,8 @@ class CtxForge:
             expertise_id=expertise_id,
             model=model,
         )
+        assert isinstance(res, Context)
+        return res
 
     async def prepare_context_with_session(
         self,
@@ -868,13 +881,15 @@ class CtxForge:
             DeprecationWarning,
             stacklevel=2,
         )
-        return await self.prepare_context(
+        res = await self.prepare_context(
             session_id=session_id,
             user_id=user_id,
             user_input=user_input,
             return_session=True,
             **kwargs,
         )
+        assert isinstance(res, tuple)
+        return res
 
     async def answer_two_step(
         self,
@@ -1471,7 +1486,7 @@ class CtxForge:
             DeprecationWarning,
             stacklevel=2,
         )
-        return await self.prepare_context(
+        res = await self.prepare_context(
             session_id=session_id,
             user_id=user_id,
             user_input=user_input,
@@ -1479,6 +1494,8 @@ class CtxForge:
             max_expertise_items=max_expertise_items,
             **kwargs,
         )
+        assert isinstance(res, Context)
+        return res
     
     # =========================================================================
     # MANUAL OPERATIONS
@@ -2308,11 +2325,23 @@ class CtxForge:
         Returns:
             Configured CtxForge instance
         """
+        from ctxforge.config.defaults import DEFAULT_CONFIG
+        from ctxforge.config.loader import load_config
         from ctxforge.engine.factory import EngineFactory
-        
+
         if config_path:
-            return await EngineFactory.from_config_file(config_path)
-        elif config:
-            return await EngineFactory.from_config(config)
+            resolved_config = load_config(config_path)
+        elif config is not None:
+            resolved_config = config
         else:
+            resolved_config = DEFAULT_CONFIG.model_copy(deep=True)
+
+        if not overrides:
+            if config_path:
+                return await EngineFactory.from_config_file(config_path)
+            if config is not None:
+                return await EngineFactory.from_config(config)
             return await EngineFactory.create_default()
+
+        factory = EngineFactory()
+        return await factory.create(config=resolved_config, **overrides)

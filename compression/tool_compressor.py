@@ -224,9 +224,23 @@ class ToolOutputCompressor:
         if len(content) <= self._max_chars:
             return content, {}
 
-        # Keep beginning and end
-        keep_start = int(self._max_chars * 0.7)
-        keep_end = int(self._max_chars * 0.25)
+        if self._max_chars <= 0:
+            return "", {"omitted_chars": len(content), "original_length": len(content)}
+
+        # Account for the omission marker length so output never exceeds self._max_chars
+        probe_marker = f"\n\n... [{len(content)} chars omitted] ...\n\n"
+        budget = self._max_chars - len(probe_marker)
+        if budget <= 0:
+            compressed = content[:self._max_chars]
+            omitted = len(content) - len(compressed)
+            return compressed, {
+                "omitted_chars": omitted,
+                "original_length": len(content),
+            }
+
+        # Keep beginning (~70%) and end (~30%) of remaining budget
+        keep_start = int(budget * 0.7)
+        keep_end = budget - keep_start
 
         start_part = content[:keep_start]
         end_part = content[-keep_end:] if keep_end > 0 else ""
@@ -243,6 +257,8 @@ class ToolOutputCompressor:
 
         omitted = len(content) - len(start_part) - len(end_part)
         compressed = f"{start_part}\n\n... [{omitted} chars omitted] ...\n\n{end_part}"
+        if len(compressed) > self._max_chars:
+            compressed = compressed[:self._max_chars]
 
         return compressed, {
             "omitted_chars": omitted,

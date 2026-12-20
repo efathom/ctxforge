@@ -5,7 +5,7 @@ Tracks skill usage and outcomes to build effectiveness metrics
 that feed into ranking.
 """
 import logging
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 
 from ctxforge.config.base import SkillEffectivenessConfig
@@ -69,7 +69,7 @@ class SkillEffectivenessService:
 
         eff["usage_count"] = new_count
         eff["avg_confidence_at_match"] = round(new_avg, 4)
-        eff["last_used_at"] = datetime.now().isoformat()
+        eff["last_used_at"] = datetime.now(timezone.utc).isoformat()
 
         if session_id:
             sessions = list(eff.get("sessions_used_in", []))

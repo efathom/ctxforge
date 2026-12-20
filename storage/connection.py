@@ -74,6 +74,10 @@ class PostgresConfig:
     
     # Connection pool settings
     command_timeout: float = 30.0
+
+    def __post_init__(self) -> None:
+        validate_sql_identifier(self.sessions_table, "sessions_table")
+        validate_sql_identifier(self.memories_table, "memories_table")
     
     def get_dsn(self) -> str:
         """Get PostgreSQL DSN string."""
@@ -283,6 +287,15 @@ class MySQLConfig:
     connect_timeout: float = 10.0
     charset: str = "utf8mb4"
     autocommit: bool = True
+
+    def __post_init__(self) -> None:
+        validate_sql_identifier(self.sessions_table, "sessions_table")
+        validate_sql_identifier(self.memories_table, "memories_table")
+        validate_sql_identifier(self.expertise_table, "expertise_table")
+        validate_sql_identifier(self.expertise_items_table, "expertise_items_table")
+        validate_sql_identifier(
+            self.expertise_usage_logs_table, "expertise_usage_logs_table"
+        )
     
     def get_connection_kwargs(self) -> Dict[str, Any]:
         """Get kwargs for aiomysql connection."""

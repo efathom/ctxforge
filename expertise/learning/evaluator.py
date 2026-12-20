@@ -75,7 +75,8 @@ class ExpertiseEvaluator:
                 expertise_id=expertise_id,
                 limit=self._top_k,
             )
-        return await self._retriever.retrieve(
+        legacy_retrieve: Any = self._retriever.retrieve
+        return await legacy_retrieve(
             query=query,
             expertise_id=expertise_id,
             top_k=self._top_k,

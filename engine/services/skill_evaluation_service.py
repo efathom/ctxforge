@@ -10,7 +10,7 @@ feeds execution results into the evaluation prompt for grounded assessment.
 import asyncio
 import json
 import logging
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Callable, List, Optional, Tuple
 
 from ctxforge.config.base import SkillEvaluationConfig
@@ -203,7 +203,7 @@ class SkillEvaluationService:
             maintainability_reason=f"Evaluation failed: {error_msg}",
             cost_awareness=EvaluationLevel.POOR,
             cost_awareness_reason=f"Evaluation failed: {error_msg}",
-            evaluated_at=datetime.now(),
+            evaluated_at=datetime.now(timezone.utc),
             overall_score=0.0,
         )
 
@@ -262,6 +262,6 @@ class SkillEvaluationService:
             maintainability_reason=data.get("maintainability_reason", ""),
             cost_awareness=cost_awareness,
             cost_awareness_reason=data.get("cost_awareness_reason", ""),
-            evaluated_at=datetime.now(),
+            evaluated_at=datetime.now(timezone.utc),
             overall_score=overall,
         )

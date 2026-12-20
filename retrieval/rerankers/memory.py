@@ -88,8 +88,11 @@ class RecencyReranker(MemoryRerankerBase, IReranker):
         if created_at.tzinfo is None:
             created_at = created_at.replace(tzinfo=timezone.utc)
         
-        age_days = (now - created_at).total_seconds() / 86400
-        
+        age_days = max(0.0, (now - created_at).total_seconds() / 86400)
+
+        if self._max_age_days <= 0:
+            return self._recency_boost if age_days <= 0 else 0.0
+
         # Linear decay of boost
         if age_days <= self._max_age_days:
             return self._recency_boost * (1 - age_days / self._max_age_days)

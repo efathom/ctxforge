@@ -10,7 +10,7 @@ This service owns context assembly logic:
 - optionally inserting extra sections (e.g., graph) after assembly
 """
 
-from typing import Callable, List, Optional
+from typing import Any, Callable, List, Optional
 
 from ctxforge.config.base import EngineConfig
 from ctxforge.core.context import Context
@@ -62,7 +62,8 @@ class AssemblyService:
 
         # Prefer an assembler signature that supports history controls if implemented.
         try:
-            context = await assembler.assemble(
+            assemble_fn: Any = assembler.assemble
+            context = await assemble_fn(
                 session=session,
                 current_query=current_query,
                 memories=memories,

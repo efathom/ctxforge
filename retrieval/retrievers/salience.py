@@ -50,7 +50,10 @@ def compute_salience_score(
         if accessed_at.tzinfo is None:
             accessed_at = accessed_at.replace(tzinfo=timezone.utc)
         days_ago = max(0.0, (now - accessed_at).total_seconds() / 86400)
-        recency_factor = math.exp(-0.693 * days_ago / half_life_days)
+        if half_life_days <= 0:
+            recency_factor = 1.0 if days_ago <= 0 else 0.0
+        else:
+            recency_factor = math.exp(-0.693 * days_ago / half_life_days)
 
     return similarity * reinforcement_factor * recency_factor
 

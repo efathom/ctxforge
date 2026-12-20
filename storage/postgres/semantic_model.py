@@ -13,7 +13,11 @@ from ctxforge.core.semantic_model import (
     SemanticModel,
     SemanticModelStore,
 )
-from ctxforge.storage.connection import PostgresConfig, PostgresConnectionManager
+from ctxforge.storage.connection import (
+    PostgresConfig,
+    PostgresConnectionManager,
+    validate_sql_identifier,
+)
 
 CREATE_SEMANTIC_MODELS_TABLE = """
 CREATE TABLE IF NOT EXISTS {table_name} (
@@ -58,7 +62,7 @@ class PostgresSemanticModelStore(SemanticModelStore):
         self.config = config or PostgresConfig()
         self._manager = connection_manager or PostgresConnectionManager(self.config)
         self._owns_connection = connection_manager is None
-        self._table_name = table_name
+        self._table_name = validate_sql_identifier(table_name, "table_name")
         self._initialized = False
 
     async def connect(self) -> None:

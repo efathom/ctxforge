@@ -317,20 +317,24 @@ class AsyncToSyncAdapter(ISimilarityCalculator):
             Similarity score (0.0 to 1.0)
         """
         import asyncio
-        
+        from concurrent.futures import ThreadPoolExecutor
+
         try:
-            loop = asyncio.get_event_loop()
-            if loop.is_running():
-                # Can't run sync in running loop, return 0
-                return 0.0
-            return loop.run_until_complete(
-                self._async_calculator.calculate(text1, text2)
-            )
+            loop = asyncio.get_running_loop()
         except RuntimeError:
-            # No event loop, create one
-            return asyncio.run(
-                self._async_calculator.calculate(text1, text2)
-            )
+            loop = None
+
+        if loop is not None and loop.is_running():
+            # Run coroutine in a dedicated worker thread with its own event loop
+            # rather than silently returning 0.0.
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                future = pool.submit(
+                    asyncio.run,
+                    self._async_calculator.calculate(text1, text2),
+                )
+                return future.result()
+
+        return asyncio.run(self._async_calculator.calculate(text1, text2))
 
 
 # Default calculator instance for convenience

@@ -5,7 +5,7 @@ This module defines the core data structures for scoped memories that
 support GLOBAL, PROJECT, and SESSION namespaces with hierarchical override.
 """
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, Dict, List, Optional
 
@@ -99,12 +99,12 @@ class ScopedMemory:
         if isinstance(created_at, str):
             created_at = datetime.fromisoformat(created_at)
         elif created_at is None:
-            created_at = datetime.now()
+            created_at = datetime.now(timezone.utc)
 
         if isinstance(updated_at, str):
             updated_at = datetime.fromisoformat(updated_at)
         elif updated_at is None:
-            updated_at = datetime.now()
+            updated_at = datetime.now(timezone.utc)
 
         return cls(
             id=data["id"],
@@ -133,7 +133,7 @@ class ScopedMemoryQuery:
 
     def get_scope_ids(self) -> Dict[MemoryScope, Optional[str]]:
         """Get mapping of scopes to their IDs."""
-        result = {}
+        result: Dict[MemoryScope, Optional[str]] = {}
         if self.include_global and self.user_id:
             result[MemoryScope.GLOBAL] = self.user_id
         if self.include_project and self.project_id:

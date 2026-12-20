@@ -83,7 +83,7 @@ class DeduplicationConsolidator(BaseConsolidator):
         if not new_items:
             return []
         
-        result = []
+        result: List[MemoryItem] = []
         
         # First, deduplicate within new items
         deduplicated_new = await self._deduplicate_list(new_items)
@@ -174,7 +174,7 @@ class DeduplicationConsolidator(BaseConsolidator):
         if len(items) <= 1:
             return items
         
-        result = []
+        result: List[MemoryItem] = []
         
         for item in items:
             duplicates = await self.find_duplicates(

@@ -307,7 +307,7 @@ class AggregationBuilder:
         Extract actions performed by or related to entity.
         Pattern: "entity [action_verb] [object/location]"
         """
-        actions = []
+        actions: List[str] = []
         entity_lower = entity_name.lower()
 
         if entity_lower not in text:
@@ -422,7 +422,7 @@ class AggregationBuilder:
         Pattern: (subject, predicate, object)
         Predicates are normalized to ontology edge types when possible.
         """
-        triples = []
+        triples: List[RelationTriple] = []
         text = memory.content
 
         # Extract entities from this memory

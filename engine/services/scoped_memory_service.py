@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import logging
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Dict, List, Optional
 
 from ctxforge.core.scoped_memory import (
@@ -80,8 +80,8 @@ class ScopedMemoryService:
             content=content,
             priority=priority,
             metadata=metadata or {},
-            created_at=datetime.now(),
-            updated_at=datetime.now(),
+            created_at=datetime.now(timezone.utc),
+            updated_at=datetime.now(timezone.utc),
         )
         await self._store.save(memory)
         logger.debug(f"Saved global memory: {key} for user {user_id}")
@@ -119,8 +119,8 @@ class ScopedMemoryService:
             content=content,
             priority=priority,
             metadata=metadata or {},
-            created_at=datetime.now(),
-            updated_at=datetime.now(),
+            created_at=datetime.now(timezone.utc),
+            updated_at=datetime.now(timezone.utc),
         )
         await self._store.save(memory)
         logger.debug(f"Saved project memory: {key} for project {project_id}")
@@ -158,8 +158,8 @@ class ScopedMemoryService:
             content=content,
             priority=priority,
             metadata=metadata or {},
-            created_at=datetime.now(),
-            updated_at=datetime.now(),
+            created_at=datetime.now(timezone.utc),
+            updated_at=datetime.now(timezone.utc),
         )
         await self._store.save(memory)
         logger.debug(f"Saved session memory: {key} for session {session_id}")
@@ -199,8 +199,8 @@ class ScopedMemoryService:
             content=content,
             priority=priority,
             metadata=metadata or {},
-            created_at=datetime.now(),
-            updated_at=datetime.now(),
+            created_at=datetime.now(timezone.utc),
+            updated_at=datetime.now(timezone.utc),
         )
         await self._store.save(memory)
         logger.debug(f"Saved {scope.value} memory: {key}")

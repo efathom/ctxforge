@@ -183,7 +183,7 @@ def merge_tags(tags_list: List[List[str]]) -> List[str]:
     Returns:
         Merged list of unique tags
     """
-    all_tags = set()
+    all_tags: set[str] = set()
     for tags in tags_list:
         all_tags.update(tag.lower().strip() for tag in tags if tag)
     return sorted(all_tags)

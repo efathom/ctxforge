@@ -306,7 +306,7 @@ class BaseExtractor(IMemoryExtractor, ABC):
             reverse=True,
         )
         
-        unique = []
+        unique: List[ExtractionCandidate] = []
         for candidate in sorted_candidates:
             is_duplicate = False
             for existing in unique:

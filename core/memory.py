@@ -167,7 +167,7 @@ class MemoryItem(BaseModel):
             return False
         if self.expires_at.tzinfo is not None:
             return datetime.datetime.now(datetime.timezone.utc) > self.expires_at
-        return datetime.datetime.now() > self.expires_at
+        return datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None) > self.expires_at
     
     def deactivate(self) -> None:
         """Deactivate the memory (soft delete)."""

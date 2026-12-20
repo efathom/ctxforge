@@ -136,7 +136,7 @@ class ILLMProvider(Protocol):
         """
         ...
     
-    async def stream(
+    def stream(
         self,
         messages: List[ChatMessage],
         model: Optional[str] = None,

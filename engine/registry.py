@@ -429,8 +429,8 @@ class ComponentRegistry:
         self,
         component_type: str,
         name: str,
-        cls: Type = None,
-    ) -> Callable[[Type[T]], Type[T]]:
+        cls: Optional[Type] = None,
+    ) -> Optional[Callable[[Type[T]], Type[T]]]:
         """
         Register a component programmatically or as a decorator.
         

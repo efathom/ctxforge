@@ -258,7 +258,7 @@ class UnifiedRetriever:
         results_lists = await asyncio.gather(*search_tasks, return_exceptions=True)
         
         # Collect all results
-        all_results = []
+        all_results: List[RetrievalResult] = []
         for store, results in zip(active_stores, results_lists, strict=False):
             if isinstance(results, Exception):
                 logger.warning(f"Search failed for store {store.name}: {results}")
@@ -342,17 +342,18 @@ class UnifiedRetriever:
         
         else:  # interleave (default)
             # Interleave results from different sources
-            by_source: Dict[ResultSource, List[RetrievalResult]] = {}
+            interleaved_by_source: Dict[ResultSource, List[RetrievalResult]] = {}
             for r in results:
-                if r.source not in by_source:
-                    by_source[r.source] = []
-                by_source[r.source].append(r)
+                if r.source not in interleaved_by_source:
+                    interleaved_by_source[r.source] = []
+                interleaved_by_source[r.source].append(r)
             
             # Sort each group by score
-            for source_results in by_source.values():
+            for source_results in interleaved_by_source.values():
                 source_results.sort(key=lambda r: -r.score)
             
             # Interleave using round-robin
+            by_source = interleaved_by_source
             merged = []
             source_queues = list(by_source.values())
             while len(merged) < max_results and source_queues:

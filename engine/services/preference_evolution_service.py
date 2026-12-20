@@ -187,7 +187,7 @@ class PreferenceEvolutionService:
                     new_content=pc.get("to", ""),
                     changed_at=datetime.datetime.fromisoformat(
                         pc["changed_at"]
-                    ) if "changed_at" in pc else datetime.datetime.now(),
+                    ) if "changed_at" in pc else datetime.datetime.now(datetime.timezone.utc),
                     change_type=pc.get("change_type", "supersede"),
                 )
                 if topic is None or topic.lower() in change.old_content.lower() or topic.lower() in change.new_content.lower():

@@ -167,8 +167,9 @@ class PineconeStore(IVectorStore):
             pool_threads=self._config.pool_threads,
         )
         
-        # Check if index exists
-        existing_indexes = [idx.name for idx in self._client.list_indexes()]
+        # Check if index exists (offload sync HTTP call off the event loop)
+        indexes = await asyncio.to_thread(self._client.list_indexes)
+        existing_indexes = [idx.name for idx in indexes]
         
         if self._config.index_name not in existing_indexes:
             if self._config.create_index_if_missing:
@@ -208,15 +209,28 @@ class PineconeStore(IVectorStore):
                 region=self._config.serverless_region,
             )
         
-        self._client.create_index(
+        await asyncio.to_thread(
+            self._client.create_index,
             name=self._config.index_name,
             dimension=self._config.dimension,
             metric=self._metric_to_pinecone(),
             spec=spec,
         )
         
-        # Wait for index to be ready
-        while not self._client.describe_index(self._config.index_name).status.ready:
+        # Wait for index to be ready with a bounded timeout (avoid infinite hang)
+        import time as _time
+
+        deadline = _time.monotonic() + 120.0
+        while True:
+            desc = await asyncio.to_thread(
+                self._client.describe_index, self._config.index_name
+            )
+            if desc.status.ready:
+                break
+            if _time.monotonic() >= deadline:
+                raise VectorStoreError(
+                    f"Timed out waiting for Pinecone index '{self._config.index_name}' to become ready"
+                )
             await asyncio.sleep(1)
     
     async def close(self) -> None:
@@ -269,15 +283,18 @@ class PineconeStore(IVectorStore):
         
         ns = self._get_namespace(namespace)
         
-        # Convert to Pinecone format
+        # Convert to Pinecone format (preserve VectorRecord.content in metadata)
         pinecone_vectors = []
         for vec in vectors:
-            record = {
+            record: Dict[str, Any] = {
                 "id": vec.id,
                 "values": vec.embedding,
             }
-            if vec.metadata:
-                record["metadata"] = vec.metadata
+            meta = dict(vec.metadata) if vec.metadata else {}
+            if vec.content is not None:
+                meta["_content"] = vec.content
+            if meta:
+                record["metadata"] = meta
             pinecone_vectors.append(record)
         
         # Batch upsert
@@ -338,14 +355,17 @@ class PineconeStore(IVectorStore):
             )
         )
         
-        # Convert results
+        # Convert results (restore content from metadata if stored)
         query_results = []
         for match in result.matches:
+            meta = dict(match.metadata or {})
+            content = meta.pop("_content", None)
             query_results.append(VectorQueryResult(
                 id=match.id,
                 score=match.score,
                 embedding=match.values if include_embedding else None,
-                metadata=match.metadata or {},
+                metadata=meta,
+                content=content,
             ))
         
         return query_results
@@ -394,11 +414,14 @@ class PineconeStore(IVectorStore):
         query_results = []
         for match in result.matches:
             if match.id != vector_id:
+                meta = dict(match.metadata or {})
+                content = meta.pop("_content", None)
                 query_results.append(VectorQueryResult(
                     id=match.id,
                     score=match.score,
                     embedding=match.values if include_embedding else None,
-                    metadata=match.metadata or {},
+                    metadata=meta,
+                    content=content,
                 ))
         
         return query_results[:top_k]
@@ -435,10 +458,13 @@ class PineconeStore(IVectorStore):
         # Convert to VectorRecords
         records = {}
         for vec_id, vec_data in result.vectors.items():
+            meta = dict(vec_data.metadata or {})
+            content = meta.pop("_content", None)
             records[vec_id] = VectorRecord(
                 id=vec_id,
                 embedding=vec_data.values,
-                metadata=vec_data.metadata or {},
+                metadata=meta,
+                content=content,
             )
         
         return records

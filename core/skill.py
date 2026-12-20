@@ -12,7 +12,7 @@ and skipping the full skill content.
 import logging
 import re
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, Dict, List, Optional
 
@@ -222,7 +222,7 @@ class SkillEvaluation:
         if isinstance(evaluated_at, str):
             evaluated_at = datetime.fromisoformat(evaluated_at)
         elif evaluated_at is None:
-            evaluated_at = datetime.now()
+            evaluated_at = datetime.now(timezone.utc)
 
         return cls(
             safety=EvaluationLevel(data["safety"]),
@@ -476,12 +476,12 @@ class Skill:
         if isinstance(created_at, str):
             created_at = datetime.fromisoformat(created_at)
         elif created_at is None:
-            created_at = datetime.now()
+            created_at = datetime.now(timezone.utc)
 
         if isinstance(updated_at, str):
             updated_at = datetime.fromisoformat(updated_at)
         elif updated_at is None:
-            updated_at = datetime.now()
+            updated_at = datetime.now(timezone.utc)
 
         evaluation_data = data.get("evaluation")
         evaluation = None

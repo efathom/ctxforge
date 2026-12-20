@@ -149,8 +149,11 @@ class UsageRecencyReranker(ExpertiseRerankerBase):
         if updated_at.tzinfo is None:
             updated_at = updated_at.replace(tzinfo=timezone.utc)
         
-        age_seconds = (now - updated_at).total_seconds()
-        
+        age_seconds = max(0.0, (now - updated_at).total_seconds())
+
+        if self._max_age_seconds <= 0:
+            return self._recency_boost if age_seconds <= 0 else 0.0
+
         if age_seconds <= self._max_age_seconds:
             return self._recency_boost * (1 - age_seconds / self._max_age_seconds)
         return 0.0

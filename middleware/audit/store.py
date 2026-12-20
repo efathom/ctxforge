@@ -169,7 +169,7 @@ class InMemoryAuditStore(IAuditStore):
             candidates = set(range(len(self._events)))
         
         # Apply additional filters
-        results = []
+        results: List[AuditEvent] = []
         for idx in sorted(candidates, reverse=True):  # Most recent first
             if len(results) >= limit:
                 break

@@ -55,7 +55,7 @@ class ConsolidationService:
         # Pass 1: Decay (handle both naive and aware created_at safely)
         now_utc = datetime.datetime.now(datetime.timezone.utc)
         cutoff_utc = now_utc - datetime.timedelta(days=self._cfg.max_age_days)
-        cutoff_naive = datetime.datetime.now() - datetime.timedelta(days=self._cfg.max_age_days)
+        cutoff_naive = cutoff_utc.replace(tzinfo=None)
 
         for mem in memories:
             cutoff = cutoff_utc if mem.created_at.tzinfo is not None else cutoff_naive

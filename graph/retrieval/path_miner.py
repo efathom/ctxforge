@@ -89,6 +89,7 @@ def discover_reasoning_paths(
     min_length = config.min_path_length
 
     all_paths: List[Tuple[List[str], List[str]]] = []  # (node_ids, edge_types)
+    max_explored_paths = max(config.max_paths * 20, 500)
 
     def dfs(
         current_id: str,
@@ -96,7 +97,9 @@ def discover_reasoning_paths(
         path_edge_types: List[str],
         visited: Set[str],
     ) -> None:
-        """DFS to discover reasoning paths."""
+        """DFS to discover reasoning paths (bounded to prevent exponential blowup)."""
+        if len(all_paths) >= max_explored_paths:
+            return
         # Stop condition: reached max depth
         if len(path_ids) >= max_depth:
             if len(path_ids) >= min_length:
@@ -114,6 +117,8 @@ def discover_reasoning_paths(
 
         # Explore neighbors
         for next_id, edge_type in neighbors:
+            if len(all_paths) >= max_explored_paths:
+                return
             if next_id not in visited:
                 visited.add(next_id)
                 path_ids.append(next_id)
@@ -125,6 +130,8 @@ def discover_reasoning_paths(
 
     # Start DFS from each node
     for node in nodes:
+        if len(all_paths) >= max_explored_paths:
+            break
         visited: Set[str] = {node.node_id}
         dfs(node.node_id, [node.node_id], [], visited)
 

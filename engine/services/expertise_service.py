@@ -195,10 +195,10 @@ class ExpertiseService:
             return None
 
         turn = CompletedTurn(
-            turn_id=f"{session_id}-{int(time.time())}",
             user_input=user_input,
             assistant_response=assistant_response,
             expected_output=ground_truth,
+            metadata={"turn_id": f"{session_id}-{int(time.time())}"},
         )
 
         items_used: List[ExpertiseItem] = []

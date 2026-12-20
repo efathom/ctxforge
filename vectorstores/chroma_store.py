@@ -404,7 +404,8 @@ class ChromaDBStore(IVectorStore):
                 if self._config.metric == DistanceMetric.COSINE:
                     score = 1 - (distance / 2)
                 elif self._config.metric == DistanceMetric.DOT_PRODUCT:
-                    score = distance  # Higher is better for dot product
+                    # ChromaDB inner-product distance is 1 - dot(u, v)
+                    score = 1 - distance
                 else:
                     # Euclidean: convert distance to similarity
                     score = 1 / (1 + distance)

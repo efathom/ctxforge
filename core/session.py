@@ -105,7 +105,7 @@ class Session(BaseModel):
     def add_event(self, event: Event) -> None:
         """Add an event to the session history."""
         self.events.append(event)
-        self.updated_at = datetime.datetime.now()
+        self.updated_at = datetime.datetime.now(datetime.timezone.utc)
     
     def add_user_message(self, content: str) -> Event:
         """Convenience method to add a user message event."""
@@ -162,18 +162,23 @@ class Session(BaseModel):
         Prune events, keeping only the last N events.
         Returns the pruned events.
         """
-        if len(self.events) <= keep_last:
+        keep_n = max(0, keep_last)
+        if len(self.events) <= keep_n:
             return []
-        
-        pruned = self.events[:-keep_last]
-        self.events = self.events[-keep_last:]
-        self.updated_at = datetime.datetime.now()
+
+        if keep_n == 0:
+            pruned = list(self.events)
+            self.events = []
+        else:
+            pruned = self.events[:-keep_n]
+            self.events = self.events[-keep_n:]
+        self.updated_at = datetime.datetime.now(datetime.timezone.utc)
         return pruned
     
     def set_summary(self, summary: str) -> None:
         """Set or update the session summary."""
         self.summary = summary
-        self.updated_at = datetime.datetime.now()
+        self.updated_at = datetime.datetime.now(datetime.timezone.utc)
     
     def append_summary(self, additional_summary: str, separator: str = " -> ") -> None:
         """Append to the existing summary."""
@@ -181,12 +186,12 @@ class Session(BaseModel):
             self.summary = f"{self.summary}{separator}{additional_summary}"
         else:
             self.summary = additional_summary
-        self.updated_at = datetime.datetime.now()
+        self.updated_at = datetime.datetime.now(datetime.timezone.utc)
     
     def increment_version(self) -> int:
         """Increment the version number and return the new version."""
         self.version += 1
-        self.updated_at = datetime.datetime.now()
+        self.updated_at = datetime.datetime.now(datetime.timezone.utc)
         return self.version
     
     def to_dict(self) -> Dict[str, Any]:

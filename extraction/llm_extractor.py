@@ -553,16 +553,16 @@ class LLMExtractor(BaseExtractor):
             spans_by_pass.append(spans)
         
         merged_spans = merge_non_overlapping_spans(spans_by_pass)
-        merged: List[ExtractionCandidate] = [c for _, c in merged_spans]
+        aligned_merged: List[ExtractionCandidate] = [c for _, c in merged_spans]
 
-        seen_content = {c.content.lower().strip() for c in merged}
+        seen_content = {c.content.lower().strip() for c in aligned_merged}
         for c in unaligned_candidates:
             content_key = c.content.lower().strip()
             if content_key not in seen_content:
                 seen_content.add(content_key)
-                merged.append(c)
+                aligned_merged.append(c)
         
-        return merged
+        return aligned_merged
     
     def _parse_llm_response(
         self,

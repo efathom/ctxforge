@@ -305,7 +305,7 @@ class PIIDetector:
         # Sort by confidence (descending) then by start position
         sorted_matches = sorted(matches, key=lambda m: (-m.confidence, m.start))
         
-        result = []
+        result: List[PIIMatch] = []
         for match in sorted_matches:
             # Check if this overlaps with any existing match
             overlaps = False
