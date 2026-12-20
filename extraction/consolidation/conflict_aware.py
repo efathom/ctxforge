@@ -184,8 +184,22 @@ class ConflictAwareConsolidator(BaseConsolidator):
                     result.append(decision.new_item)
                 elif self._contradiction_policy == "prefer_new":
                     if decision.target_item:
-                        merged = await self.merge_memories([decision.new_item, decision.target_item])
-                        result.append(merged)
+                        # Always keep the new item's content even when the
+                        # existing item had a higher confidence score.
+                        base = decision.new_item
+                        target = decision.target_item
+                        base.tags = list(set(base.tags) | set(target.tags))
+                        related = set(base.related_memory_ids) | set(target.related_memory_ids)
+                        if target.memory_id != base.memory_id:
+                            related.add(target.memory_id)
+                        base.related_memory_ids = list(related)
+                        base.access_count = base.access_count + target.access_count
+                        base.metadata["merged_from"] = (
+                            [target.memory_id] if target.memory_id != base.memory_id else []
+                        )
+                        base.metadata["merge_count"] = 2
+                        base.metadata["superseded_conflict"] = target.memory_id
+                        result.append(base)
                     else:
                         result.append(decision.new_item)
                 # prefer_existing: don't add new item
@@ -526,14 +540,19 @@ class ConflictAwareConsolidator(BaseConsolidator):
         content1 = item1.content.lower()
         content2 = item2.content.lower()
 
-        # Check for sentiment contradictions
-        positive = ["likes", "loves", "prefers", "enjoys", "always", "wants", "favorite"]
-        negative = ["dislikes", "hates", "avoids", "never", "doesn't like", "doesn't want"]
+        # Check for sentiment contradictions using word boundaries so
+        # e.g. "likes" does not falsely match "dislikes" or "doesn't like".
+        neg_sentiment_re = re.compile(
+            r"\b(?:dislikes?|hates?|avoids?|never|doesn't like|does not like|doesn't want|does not want)\b"
+        )
+        pos_sentiment_re = re.compile(
+            r"\b(?:likes?|loves?|prefers?|enjoys?|always|wants?|favorite)\b"
+        )
 
-        has_positive_1 = any(p in content1 for p in positive)
-        has_negative_1 = any(n in content1 for n in negative)
-        has_positive_2 = any(p in content2 for p in positive)
-        has_negative_2 = any(n in content2 for n in negative)
+        has_negative_1 = bool(neg_sentiment_re.search(content1))
+        has_positive_1 = bool(pos_sentiment_re.search(neg_sentiment_re.sub(" ", content1)))
+        has_negative_2 = bool(neg_sentiment_re.search(content2))
+        has_positive_2 = bool(pos_sentiment_re.search(neg_sentiment_re.sub(" ", content2)))
 
         if (has_positive_1 and has_negative_2) or (has_negative_1 and has_positive_2):
             # Check if they're about the same thing
@@ -542,14 +561,17 @@ class ConflictAwareConsolidator(BaseConsolidator):
             if self._keyword_overlap(kw1, kw2) > 0.3:
                 return True
 
-        # Check for boolean contradictions
-        affirmative = ["is", "has", "does", "can", "will"]
-        negations = ["is not", "isn't", "has not", "hasn't", "does not", "doesn't", "cannot", "can't", "won't"]
+        # Check for boolean contradictions using word boundaries and stripping
+        # negated phrases before testing for affirmative auxiliaries.
+        negation_re = re.compile(
+            r"\b(?:is not|isn't|has not|hasn't|does not|doesn't|cannot|can't|will not|won't)\b"
+        )
+        affirmative_re = re.compile(r"\b(?:is|has|does|can|will)\b")
 
-        has_affirmative_1 = any(a in content1 for a in affirmative)
-        has_negation_1 = any(n in content1 for n in negations)
-        has_affirmative_2 = any(a in content2 for a in affirmative)
-        has_negation_2 = any(n in content2 for n in negations)
+        has_negation_1 = bool(negation_re.search(content1))
+        has_affirmative_1 = bool(affirmative_re.search(negation_re.sub(" ", content1)))
+        has_negation_2 = bool(negation_re.search(content2))
+        has_affirmative_2 = bool(affirmative_re.search(negation_re.sub(" ", content2)))
 
         if (has_affirmative_1 and has_negation_2) or (has_negation_1 and has_affirmative_2):
             kw1 = self._extract_keywords(content1)

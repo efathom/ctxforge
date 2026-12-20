@@ -82,6 +82,13 @@ class RateLimitMiddleware(BaseMiddleware):
         Returns:
             Processed context
         """
+        # Avoid consuming multiple tokens when ContextEngine invokes the same
+        # MiddlewareContext across multiple phases (prepare_input ->
+        # prepare_session_loaded -> ... -> prepare_done).
+        if context.get_metadata("_rate_limit_checked", False):
+            return await next(context)
+        context.set_metadata("_rate_limit_checked", True)
+
         key = self._key_func(context)
         result = await self._limiter.consume(key, self._tokens_per_request)
         

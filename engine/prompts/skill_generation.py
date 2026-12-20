@@ -17,6 +17,7 @@ For each candidate skill, provide:
 - description: One-sentence description (max 256 chars)
 - when_to_use: When an agent should activate this skill
 - category: One of: debugging, testing, deployment, refactoring, documentation, coding, other
+- triggers: List of short trigger phrases/keywords that activate this skill
 
 Respond ONLY with a valid JSON array (no markdown fences, no commentary). \
 Each element must have this schema:
@@ -25,7 +26,8 @@ Each element must have this schema:
   "name": "<kebab-case-name>",
   "description": "<short description>",
   "when_to_use": "<trigger description>",
-  "category": "<category>"
+  "category": "<category>",
+  "triggers": ["<trigger phrase 1>", "<trigger phrase 2>"]
 }
 
 If no reusable skills can be extracted, return an empty array: []

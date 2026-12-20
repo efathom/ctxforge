@@ -265,7 +265,8 @@ class PatternExtractor(BaseExtractor):
         """
         super().__init__(default_config, similarity_calculator)
         
-        self._patterns = patterns or DEFAULT_PATTERNS
+        source_patterns = patterns if patterns is not None else DEFAULT_PATTERNS
+        self._patterns = {k: list(v) for k, v in source_patterns.items()}
         self._compiled_patterns: List[Tuple[re.Pattern, PatternRule]] = []
         self._compile_patterns()
     

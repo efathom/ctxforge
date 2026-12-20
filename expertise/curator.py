@@ -240,9 +240,17 @@ class ExpertiseCurator:
         
         try:
             data = json.loads(json_str)
+            if not isinstance(data, dict):
+                return CurationPlan(
+                    operations=[],
+                    reasoning="Expected JSON object in curation response",
+                )
             
-            reasoning = data.get("reasoning", "")
+            raw_reasoning = data.get("reasoning", "")
+            reasoning = raw_reasoning if isinstance(raw_reasoning, str) else ""
             raw_operations = data.get("operations", [])
+            if not isinstance(raw_operations, list):
+                raw_operations = []
             
             # Parse and validate operations
             operations = self._parse_operations(raw_operations, expertise)
@@ -296,7 +304,8 @@ class ExpertiseCurator:
         expertise: Expertise,
     ) -> Optional[CurationOp]:
         """Parse a single operation from raw dict."""
-        op_type_str = raw_op.get("type", "").upper()
+        raw_type = raw_op.get("type")
+        op_type_str = raw_type.upper() if isinstance(raw_type, str) else ""
         
         # Map string to enum
         type_map = {
@@ -312,30 +321,35 @@ class ExpertiseCurator:
         
         # Parse section
         section = None
-        if "section" in raw_op:
+        if "section" in raw_op and isinstance(raw_op["section"], str):
             section = parse_section_from_string(raw_op["section"])
         
         # Parse item_ids
-        item_ids = []
-        if "item_id" in raw_op:
+        item_ids: List[str] = []
+        if "item_id" in raw_op and isinstance(raw_op["item_id"], str):
             item_ids = [raw_op["item_id"]]
         elif "item_ids" in raw_op:
-            item_ids = raw_op["item_ids"]
-            if isinstance(item_ids, str):
-                item_ids = [item_ids]
+            raw_ids = raw_op["item_ids"]
+            if isinstance(raw_ids, str):
+                item_ids = [raw_ids]
+            elif isinstance(raw_ids, list):
+                item_ids = [i for i in raw_ids if isinstance(i, str)]
         
-        # Validate item_ids exist (except for ADD)
+        # Validate item_ids exist among active items (except for ADD)
         if op_type != CuratorOperation.ADD:
-            valid_ids = {item.item_id for item in expertise.items}
+            valid_ids = {item.item_id for item in expertise.active_items}
             item_ids = [id for id in item_ids if id in valid_ids]
         
         # Parse content
         content = raw_op.get("content", "")
         if isinstance(content, str):
             content = content.strip()
+        else:
+            content = ""
         
         # Parse reason
-        reason = raw_op.get("reason", "")
+        raw_reason = raw_op.get("reason", "")
+        reason = raw_reason if isinstance(raw_reason, str) else ""
         
         return CurationOp(
             type=op_type,
@@ -494,8 +508,8 @@ class RuleBasedCurator:
     def _extract_item_id(self, text: str) -> Optional[str]:
         """Try to extract an item ID from text."""
         import re
-        # Look for patterns like "strat-00001" or "[strat-00001]"
-        match = re.search(r'\[?([a-z]{4}-\d{5})\]?', text)
+        # Look for patterns like "strat-00001", "code-00001", or "[strat-00001]"
+        match = re.search(r'\[?([a-z]{3,12}-\d{5})\]?', text)
         if match:
             return match.group(1)
         return None

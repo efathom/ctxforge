@@ -1583,7 +1583,10 @@ class CtxForge:
 
         # Entropy gate: skip extraction for low-novelty turns
         if self._entropy_gate is not None and self._entropy_gate.enabled:
-            gate_result = await self._entropy_gate.evaluate(user_input, assistant_response)
+            gate_scope = f"{session.user_id}:{session.session_id}"
+            gate_result = await self._entropy_gate.evaluate(
+                user_input, assistant_response, scope_id=gate_scope,
+            )
             if not gate_result.should_extract:
                 logger.debug(
                     f"Extraction skipped by entropy gate: {gate_result.reason}"

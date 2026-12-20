@@ -175,6 +175,7 @@ class LLMExtractor(BaseExtractor):
         self,
         user_prompt: str,
         config: ExtractionConfig,
+        system_prompt: Optional[str] = None,
     ) -> str:
         """
         Call the LLM with the extraction prompt.
@@ -182,13 +183,17 @@ class LLMExtractor(BaseExtractor):
         Args:
             user_prompt: The user prompt
             config: Extraction configuration
+            system_prompt: Optional per-call system prompt override
             
         Returns:
             LLM response text
         """
+        effective_system_prompt = (
+            system_prompt if system_prompt is not None else self._system_prompt
+        )
         if self._llm_provider:
             messages = [
-                ChatMessage(role="system", content=self._system_prompt),
+                ChatMessage(role="system", content=effective_system_prompt),
                 ChatMessage(role="user", content=user_prompt),
             ]
             
@@ -202,7 +207,7 @@ class LLMExtractor(BaseExtractor):
             return response.content
         else:
             # Use simple function
-            full_prompt = f"{self._system_prompt}\n\n{user_prompt}"
+            full_prompt = f"{effective_system_prompt}\n\n{user_prompt}"
             return await self._llm_func(full_prompt)
     
     async def _do_extract(
@@ -265,18 +270,18 @@ class LLMExtractor(BaseExtractor):
         if getattr(config, "extract_tool", False):
             active_types.append(MemoryType.TOOL)
 
-        original_prompt = self._system_prompt
         all_candidates: List[ExtractionCandidate] = []
 
         for mtype in active_types:
-            self._system_prompt = get_typed_prompt(mtype)
-            try:
-                candidates = await self._single_pass_extract(
-                    text, config, context, pass_num=1
-                )
-                all_candidates.extend(candidates)
-            finally:
-                self._system_prompt = original_prompt
+            typed_prompt = get_typed_prompt(mtype)
+            candidates = await self._single_pass_extract(
+                text,
+                config,
+                context,
+                pass_num=1,
+                system_prompt=typed_prompt,
+            )
+            all_candidates.extend(candidates)
 
         return all_candidates
 
@@ -286,6 +291,7 @@ class LLMExtractor(BaseExtractor):
         config: ExtractionConfig,
         context: Optional[Dict[str, Any]],
         pass_num: int,
+        system_prompt: Optional[str] = None,
     ) -> List[ExtractionCandidate]:
         """Single extraction pass with alignment."""
         # Build context section if available
@@ -311,7 +317,9 @@ class LLMExtractor(BaseExtractor):
         
         try:
             # Call LLM
-            response = await self._call_llm(user_prompt, config)
+            response = await self._call_llm(
+                user_prompt, config, system_prompt=system_prompt
+            )
             
             # Parse response
             candidates = self._parse_llm_response(response, text)
@@ -530,26 +538,31 @@ class LLMExtractor(BaseExtractor):
                         merged.append(c)
             return merged
         
-        # Use span-based merging for aligned candidates
-        # source_span is now CharSpan directly
+        # Use span-based merging for aligned candidates, and content-based
+        # deduplication for unaligned candidates (avoiding overlapping
+        # synthetic negative spans that would drop distinct unaligned items).
         spans_by_pass: List[List[tuple]] = []
+        unaligned_candidates: List[ExtractionCandidate] = []
         for pass_candidates in candidates_by_pass:
             spans = []
             for c in pass_candidates:
                 if c.source_span:
-                    # source_span is already a CharSpan
                     spans.append((c.source_span, c))
                 else:
-                    # No span - create synthetic one based on content
-                    # Use a non-overlapping range
-                    fake_span = CharSpan(-len(c.content) - 1, -1)
-                    spans.append((fake_span, c))
+                    unaligned_candidates.append(c)
             spans_by_pass.append(spans)
         
-        # Merge
         merged_spans = merge_non_overlapping_spans(spans_by_pass)
+        merged: List[ExtractionCandidate] = [c for _, c in merged_spans]
+
+        seen_content = {c.content.lower().strip() for c in merged}
+        for c in unaligned_candidates:
+            content_key = c.content.lower().strip()
+            if content_key not in seen_content:
+                seen_content.add(content_key)
+                merged.append(c)
         
-        return [c for _, c in merged_spans]
+        return merged
     
     def _parse_llm_response(
         self,

@@ -264,6 +264,7 @@ class ExpertiseIndexer(IContextIndexer[ExpertiseItem]):
         limit: int = 10,
         filters: Optional[List[QueryFilter]] = None,
         min_score: float = 0.0,
+        include_inactive: bool = False,
     ) -> List[VectorQueryResult]:
         """
         Search with raw VectorQueryResult output.
@@ -277,6 +278,7 @@ class ExpertiseIndexer(IContextIndexer[ExpertiseItem]):
             limit: Maximum number of results
             filters: Optional metadata filters
             min_score: Minimum similarity score
+            include_inactive: If True, do not restrict to active items
             
         Returns:
             List of VectorQueryResult ordered by similarity
@@ -286,9 +288,10 @@ class ExpertiseIndexer(IContextIndexer[ExpertiseItem]):
         
         namespace = self._get_namespace(expertise_id)
         
-        # Add filter for active items by default
+        # Add filter for active items unless caller explicitly opted in to inactive items
         all_filters = list(filters or [])
-        all_filters.append(QueryFilter(field="is_active", operator="eq", value=True))
+        if not include_inactive and not any(f.field == "is_active" for f in all_filters):
+            all_filters.append(QueryFilter(field="is_active", operator="eq", value=True))
         
         results = await self._vector_store.query(
             embedding=query_embedding,

@@ -44,6 +44,13 @@ class SkillEffectivenessMiddleware(BaseMiddleware):
     ) -> MiddlewareContext:
         """Record usage for activated skills and outcomes on session complete."""
 
+        # Only run once on record / record_persisted (or unset phase in direct tests)
+        if context.phase not in (None, "", "record", "record_persisted"):
+            return await next(context)
+        if context.get_metadata("_skill_effectiveness_recorded", False):
+            return await next(context)
+        context.set_metadata("_skill_effectiveness_recorded", True)
+
         if context.has_flag("skills_auto_activated"):
             activated_names = self._extract_activated_names(context)
             for skill_name in activated_names:
@@ -58,7 +65,10 @@ class SkillEffectivenessMiddleware(BaseMiddleware):
                 "Recorded usage for %d activated skills", len(activated_names)
             )
 
-        if context.has_flag("session_complete"):
+        is_complete = context.has_flag("session_complete") or bool(
+            context.get_metadata("session_complete", False)
+        )
+        if is_complete:
             activated_names = self._extract_activated_names(context)
             success = not context.has_flag("session_failed")
             for skill_name in activated_names:

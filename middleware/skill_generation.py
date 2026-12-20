@@ -45,7 +45,16 @@ class SkillGenerationMiddleware(BaseMiddleware):
     ) -> MiddlewareContext:
         """Attempt skill generation on session_complete."""
 
-        if not context.has_flag("session_complete"):
+        # Only run once on record / record_persisted (or unset phase in direct tests)
+        if context.phase not in (None, "", "record", "record_persisted"):
+            return await next(context)
+        if context.get_metadata("_skill_generation_done", False):
+            return await next(context)
+
+        is_complete = context.has_flag("session_complete") or bool(
+            context.get_metadata("session_complete", False)
+        )
+        if not is_complete:
             return await next(context)
 
         if not self._config.auto_generate_from_sessions:
@@ -59,9 +68,12 @@ class SkillGenerationMiddleware(BaseMiddleware):
             )
             return await next(context)
 
+        context.set_metadata("_skill_generation_done", True)
+        project_id = context.get_metadata("project_id") or self._project_id
+
         try:
             skills = await self._generator.generate_from_session(
-                events, self._project_id
+                events, project_id
             )
             if skills:
                 context.add_flag("skills_generated")

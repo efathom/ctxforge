@@ -231,14 +231,16 @@ class BaseConsolidator(IConsolidator, ABC):
         content1 = item1.content.lower()
         content2 = item2.content.lower()
         
-        # Simple contradiction detection
-        positive = ["likes", "loves", "prefers", "enjoys", "always"]
-        negative = ["dislikes", "hates", "avoids", "never"]
-        
-        has_positive_1 = any(p in content1 for p in positive)
-        has_negative_1 = any(n in content1 for n in negative)
-        has_positive_2 = any(p in content2 for p in positive)
-        has_negative_2 = any(n in content2 for n in negative)
+        # Word-boundary contradiction detection (avoids "likes" matching "dislikes")
+        import re as _re
+
+        neg_re = _re.compile(r"\b(?:dislikes?|hates?|avoids?|never|doesn't like|does not like)\b")
+        pos_re = _re.compile(r"\b(?:likes?|loves?|prefers?|enjoys?|always)\b")
+
+        has_negative_1 = bool(neg_re.search(content1))
+        has_positive_1 = bool(pos_re.search(neg_re.sub(" ", content1)))
+        has_negative_2 = bool(neg_re.search(content2))
+        has_positive_2 = bool(pos_re.search(neg_re.sub(" ", content2)))
         
         # Conflict if one positive and one negative about similar topic
         if (has_positive_1 and has_negative_2) or (has_negative_1 and has_positive_2):

@@ -245,40 +245,56 @@ class ExpertiseReflector:
         
         try:
             data = json.loads(json_str)
+            if not isinstance(data, dict):
+                return self._fallback_parse(response, items_used)
             
             # Parse item tags
+            raw_tags = data.get("bullet_tags", [])
             item_feedback = self._parse_item_tags(
-                data.get("bullet_tags", []),
+                raw_tags if isinstance(raw_tags, list) else [],
                 items_used,
             )
             
             # Parse other fields
-            insights = data.get("insights", "")
+            raw_insights = data.get("insights", "")
+            insights = raw_insights if isinstance(raw_insights, str) else ""
             if not insights:
                 # Try to build insights from other fields
                 parts = []
-                if data.get("reasoning"):
+                if isinstance(data.get("reasoning"), str) and data["reasoning"]:
                     parts.append(data["reasoning"])
-                if data.get("error_identification"):
+                if isinstance(data.get("error_identification"), str) and data["error_identification"]:
                     parts.append(f"Error: {data['error_identification']}")
-                if data.get("correct_approach"):
+                if isinstance(data.get("correct_approach"), str) and data["correct_approach"]:
                     parts.append(f"Should have: {data['correct_approach']}")
                 insights = " ".join(parts)
             
             suggested_additions = data.get("suggested_additions", [])
             if isinstance(suggested_additions, str):
                 suggested_additions = [suggested_additions] if suggested_additions else []
+            elif not isinstance(suggested_additions, list):
+                suggested_additions = []
             
             suggested_removals = data.get("suggested_removals", [])
             if isinstance(suggested_removals, str):
                 suggested_removals = [suggested_removals] if suggested_removals else []
+            elif not isinstance(suggested_removals, list):
+                suggested_removals = []
             
-            confidence = data.get("confidence", 0.7)
-            if isinstance(confidence, str):
+            raw_confidence = data.get("confidence", 0.7)
+            if isinstance(raw_confidence, bool) or raw_confidence is None:
+                confidence = 0.7
+            elif isinstance(raw_confidence, (int, float)):
+                confidence = float(raw_confidence)
+            elif isinstance(raw_confidence, str):
                 try:
-                    confidence = float(confidence)
+                    confidence = float(raw_confidence)
                 except ValueError:
                     confidence = 0.7
+            else:
+                confidence = 0.7
+            if confidence != confidence or confidence in (float("inf"), float("-inf")):
+                confidence = 0.7
             confidence = max(0.0, min(1.0, confidence))
             
             return ReflectionResult(
@@ -324,7 +340,8 @@ class ExpertiseReflector:
                 continue
             
             item_id = tag_entry.get("id", "")
-            tag_str = tag_entry.get("tag", "").lower()
+            raw_tag = tag_entry.get("tag")
+            tag_str = raw_tag.lower() if isinstance(raw_tag, str) else ""
             
             # Validate item ID exists in used items
             if item_id not in valid_ids:
