@@ -146,17 +146,37 @@ class EngineFactory:
                 else None
             )
             if tokenizer_cls is not None:
-                try:
+                sig = inspect.signature(tokenizer_cls)
+                params = [
+                    p
+                    for p in sig.parameters.values()
+                    if p.kind
+                    in (
+                        inspect.Parameter.POSITIONAL_ONLY,
+                        inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                    )
+                ]
+                has_varargs = any(
+                    p.kind == inspect.Parameter.VAR_POSITIONAL
+                    for p in sig.parameters.values()
+                )
+                required_positional = [
+                    p for p in params if p.default is inspect.Parameter.empty
+                ]
+                if not required_positional and not params and not has_varargs:
                     tokenizer_provider = tokenizer_cls()
-                except TypeError:
+                elif required_positional:
                     tokenizer_provider = tokenizer_cls(config)
+                else:
+                    tokenizer_provider = tokenizer_cls()
             else:
                 llm_for_tokenizer = self._create_llm_provider(config)
                 if llm_for_tokenizer is not None:
                     from ctxforge.llm.tokenizer_provider import LLMTokenizerProvider
 
                     tokenizer_provider = LLMTokenizerProvider(llm_for_tokenizer)
-        except Exception:
+        except Exception as exc:
+            logger.warning("Failed to initialize tokenizer provider: %s", exc)
             tokenizer_provider = None
 
         if embedding_provider is None:
@@ -188,7 +208,7 @@ class EngineFactory:
 
             if expertise_vector_store is None:
                 expertise_vector_store = await self._create_vector_store_from_spec(
-                    backend=config.expertise.vectorstore.backend.value,
+                    backend=self._backend_name(config.expertise.vectorstore.backend),
                     index_name=config.expertise.vectorstore.index_name,
                     connection_string=config.expertise.vectorstore.connection_string,
                     embedding_dim=config.expertise.vectorstore.embedding.dimension,
@@ -224,7 +244,31 @@ class EngineFactory:
                             )
                             exp_reranker = ExpertiseDiversityReranker()
 
-                expertise_retriever = ExpertiseRetriever(expertise_store, expertise_indexer, reranker=exp_reranker)
+                exp_retriever_backend = getattr(
+                    config.expertise.retrieval, "retriever_backend", None
+                )
+                registered_exp_retriever = (
+                    self._registry.get_expertise_retriever(exp_retriever_backend)
+                    if exp_retriever_backend
+                    else None
+                )
+                if registered_exp_retriever is not None:
+                    sig = inspect.signature(registered_exp_retriever)
+                    if "reranker" in sig.parameters or any(
+                        p.kind == inspect.Parameter.VAR_KEYWORD
+                        for p in sig.parameters.values()
+                    ):
+                        expertise_retriever = registered_exp_retriever(
+                            expertise_store, expertise_indexer, reranker=exp_reranker
+                        )
+                    else:
+                        expertise_retriever = registered_exp_retriever(
+                            expertise_store, expertise_indexer
+                        )
+                else:
+                    expertise_retriever = ExpertiseRetriever(
+                        expertise_store, expertise_indexer, reranker=exp_reranker
+                    )
         
         if retriever is None:
             retriever = self._create_retriever(config, memory_store, memory_indexer)
@@ -289,30 +333,54 @@ class EngineFactory:
             backend = (getattr(config.graph.store, "backend", None) or "memory").lower()
             registered_graph_store = self._registry.get_graph_store(backend)
             if registered_graph_store is not None:
-                try:
+                sig = inspect.signature(registered_graph_store)
+                params = [
+                    p
+                    for p in sig.parameters.values()
+                    if p.kind
+                    in (
+                        inspect.Parameter.POSITIONAL_ONLY,
+                        inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                    )
+                ]
+                has_varargs = any(
+                    p.kind == inspect.Parameter.VAR_POSITIONAL
+                    for p in sig.parameters.values()
+                )
+                if params or has_varargs:
                     graph_store = registered_graph_store(config.graph.store)
-                except TypeError:
+                else:
                     graph_store = registered_graph_store()
             elif backend == "memory":
                 graph_store = InMemoryGraphStore()
             elif backend == "neo4j":
                 try:
                     from ctxforge.graph.stores.neo4j import Neo4jGraphStore
-                    # Configure vector index dimensions if embeddings are enabled.
+                    neo4j_cfg = config.graph.store.neo4j
+                    # Configure vector index dimensions if embeddings are enabled (without mutating caller config).
                     if getattr(config.graph, "embeddings", None) is not None and getattr(
                         config.graph.embeddings, "enabled", False
                     ):
                         try:
-                            config.graph.store.neo4j.vector_dimensions = int(
-                                config.graph.embeddings.embedding.dimension
+                            neo4j_cfg = neo4j_cfg.model_copy(
+                                update={
+                                    "vector_dimensions": int(
+                                        config.graph.embeddings.embedding.dimension
+                                    )
+                                }
                             )
                         except Exception:
                             pass
-                    graph_store = Neo4jGraphStore(config.graph.store.neo4j)
-                except Exception:
+                    graph_store = Neo4jGraphStore(neo4j_cfg)
+                except Exception as exc:
+                    logger.warning("Failed to initialize Neo4jGraphStore: %s", exc)
                     graph_store = None
             else:
                 graph_store = None
+
+            if graph_store is not None:
+                await self._maybe_initialize(graph_store)
+                owned_resources.append(graph_store)
 
             # Embeddings (for node semantic search)
             if getattr(config.graph, "embeddings", None) is not None and getattr(
@@ -657,7 +725,7 @@ class EngineFactory:
         warnings: List[str] = []
 
         # Memory vector store requirements
-        mem_backend = config.storage.memory.vector.backend.value
+        mem_backend = self._backend_name(config.storage.memory.vector.backend)
         if mem_backend == "pinecone":
             api_key = (config.storage.memory.vector.extra_params or {}).get("api_key")
             if not api_key:
@@ -665,7 +733,7 @@ class EngineFactory:
 
         # Expertise requirements
         if config.expertise.enabled:
-            exp_vs_backend = config.expertise.vectorstore.backend.value
+            exp_vs_backend = self._backend_name(config.expertise.vectorstore.backend)
             if exp_vs_backend == "memory":
                 warnings.append("expertise.enabled=true but expertise.vectorstore.backend=memory (no semantic retrieval/indexing)")
             if exp_vs_backend == "pinecone":
@@ -680,13 +748,20 @@ class EngineFactory:
         Primary DI-style entrypoint.
         Runs config validation then delegates to create().
         """
-        # Load plugins (module imports + class-path registrations) before wiring components.
-        self._load_plugins(config)
-
         validation = self.validate_config(config)
         if validation.errors:
             raise ValueError("Invalid EngineConfig:\n- " + "\n- ".join(validation.errors))
+
+        # Load plugins (module imports + class-path registrations) before wiring components.
+        self._load_plugins(config)
         return await self.create(config=config, **overrides)
+
+    @staticmethod
+    def _backend_name(backend: Any) -> str:
+        """Normalize an Enum or str backend identifier to lowercase string."""
+        if hasattr(backend, "value"):
+            return str(backend.value).strip().lower()
+        return str(backend).strip().lower()
 
     def _load_plugins(self, config: EngineConfig) -> None:
         """
@@ -696,13 +771,20 @@ class EngineFactory:
           a callable `register(registry)`, it will be invoked with this factory's registry.
           Otherwise, importing for side effects is expected.
         - Registers any class-path registrations listed in config.plugins.registrations.
+        - When `config.plugins.allowed_module_prefixes` is set, only modules matching
+          an allowed prefix may be imported.
         """
         plugins = getattr(config, "plugins", None)
         if plugins is None:
             return
 
+        allowed_prefixes = getattr(plugins, "allowed_module_prefixes", None)
+
         # Module imports
         for mod_path in list(getattr(plugins, "modules", []) or []):
+            ComponentRegistry._validate_module_allowed(
+                mod_path, allowed_module_prefixes=allowed_prefixes
+            )
             module = importlib.import_module(mod_path)
             register_fn = getattr(module, "register", None)
             if callable(register_fn):
@@ -714,6 +796,7 @@ class EngineFactory:
                 component_type=reg.component_type,
                 name=reg.name,
                 class_path=reg.class_path,
+                allowed_module_prefixes=allowed_prefixes,
             )
 
     async def _maybe_initialize(self, component: Any) -> None:
@@ -1040,8 +1123,8 @@ class EngineFactory:
         embedding_provider: Optional[IEmbeddingProvider] = None,
     ) -> Optional[IVectorStore]:
         """Create and initialize a vector store based on storage.memory.vector backend."""
-        backend = config.storage.memory.vector.backend.value
-        if backend == "memory":
+        backend = self._backend_name(config.storage.memory.vector.backend)
+        if backend == "memory" and self._registry.get_vector_store(backend) is None:
             return None
 
         dimension = config.storage.memory.vector.embedding.dimension
@@ -1090,24 +1173,37 @@ class EngineFactory:
         extra_params: Optional[Dict[str, Any]],
     ) -> Optional[IVectorStore]:
         """Create and initialize a vector store from a generic spec."""
-        if backend == "memory":
-            return None
-
+        backend = self._backend_name(backend)
         extra = dict(extra_params or {})
         conn = connection_string
 
         store: Optional[IVectorStore] = None
         registered_store_cls = self._registry.get_vector_store(backend)
         if registered_store_cls is not None:
-            try:
-                store = registered_store_cls(
-                    index_name=index_name,
-                    connection_string=conn,
-                    embedding_dim=embedding_dim,
-                    extra_params=extra,
+            sig = inspect.signature(registered_store_cls)
+            params = sig.parameters
+            has_var_kw = any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+            )
+            full_kwargs = {
+                "index_name": index_name,
+                "connection_string": conn,
+                "embedding_dim": embedding_dim,
+                "extra_params": extra,
+            }
+            if has_var_kw or any(k in params for k in full_kwargs):
+                accepted = (
+                    full_kwargs
+                    if has_var_kw
+                    else {k: v for k, v in full_kwargs.items() if k in params}
                 )
-            except TypeError:
+                store = registered_store_cls(**accepted)
+            elif len(params) == 0:
+                store = registered_store_cls()
+            else:
                 store = registered_store_cls(conn or extra)
+        elif backend == "memory":
+            return None
         if backend == "chromadb" and store is None:
             from ctxforge.vectorstores.chroma_store import ChromaConfig, ChromaDBStore
             cfg = ChromaConfig(
@@ -1666,9 +1762,10 @@ class EngineFactory:
         # Preferred: middleware factory (dependency-aware) registered in the registry.
         factory = self._registry.get_middleware_factory(middleware_type_l)
         if factory is not None and deps is not None:
-            try:
-                created = factory.create(config=cfg, deps=deps)
-            except TypeError:
+            create_fn = getattr(factory, "create", None)
+            if callable(create_fn):
+                created = create_fn(config=cfg, deps=deps)
+            else:
                 # Support factories registered as callables: factory(config=..., deps=...)
                 created = factory(config=cfg, deps=deps)
             return created

@@ -43,7 +43,7 @@ def _encode_arguments(arguments: Any) -> str:
     """Encode tool-call arguments as a JSON string (the OpenAI wire shape)."""
     if isinstance(arguments, str):
         return arguments
-    return json.dumps(arguments or {})
+    return json.dumps(arguments or {}, default=str)
 
 
 def serialize_openai_message(m: ChatMessage) -> Dict[str, Any]:
@@ -68,24 +68,38 @@ def serialize_openai_message(m: ChatMessage) -> Dict[str, Any]:
     if m.role == "assistant" and "tool_calls" in fc:
         tool_calls: List[Dict[str, Any]] = []
         for tc in fc["tool_calls"] or []:
-            tool_calls.append(
-                {
-                    "id": tc["id"],
-                    "type": "function",
-                    "function": {
-                        "name": tc["name"],
-                        "arguments": _encode_arguments(tc.get("arguments")),
-                    },
-                }
-            )
-        payload["tool_calls"] = tool_calls
-    elif m.role == "function":
+            if isinstance(tc.get("function"), dict):
+                fn = tc["function"]
+                tool_calls.append(
+                    {
+                        "id": tc["id"],
+                        "type": tc.get("type", "function"),
+                        "function": {
+                            "name": fn["name"],
+                            "arguments": _encode_arguments(fn.get("arguments")),
+                        },
+                    }
+                )
+            else:
+                tool_calls.append(
+                    {
+                        "id": tc["id"],
+                        "type": "function",
+                        "function": {
+                            "name": tc["name"],
+                            "arguments": _encode_arguments(tc.get("arguments")),
+                        },
+                    }
+                )
+        if tool_calls:
+            payload["tool_calls"] = tool_calls
+    elif m.role in ("function", "tool"):
         tool_call_id = fc.get("tool_call_id")
         if tool_call_id:
             payload["role"] = "tool"
             payload["tool_call_id"] = tool_call_id
             payload.pop("name", None)
-        elif m.name:
+        elif m.role == "function" and m.name:
             payload["name"] = m.name
     elif m.name:
         payload["name"] = m.name

@@ -7,7 +7,7 @@ enabling dynamic registration and lookup of implementations.
 
 import importlib
 import warnings
-from typing import Any, Callable, Dict, Optional, Type, TypeVar
+from typing import Any, Callable, Dict, List, Optional, Type, TypeVar
 
 T = TypeVar("T")
 
@@ -488,7 +488,28 @@ class ComponentRegistry:
         return decorator
 
     @staticmethod
-    def load_class(class_path: str) -> Type:
+    def _validate_module_allowed(
+        module_path: str,
+        allowed_module_prefixes: Optional[List[str]] = None,
+    ) -> None:
+        if not module_path or any(part == "" or not part.isidentifier() for part in module_path.split(".")):
+            raise ValueError(f"Invalid module path: {module_path!r}")
+        if allowed_module_prefixes is not None:
+            allowed = any(
+                module_path == prefix or module_path.startswith(f"{prefix}.")
+                for prefix in allowed_module_prefixes
+                if prefix
+            )
+            if not allowed:
+                raise ValueError(
+                    f"Module {module_path!r} is not permitted by allowed_module_prefixes"
+                )
+
+    @staticmethod
+    def load_class(
+        class_path: str,
+        allowed_module_prefixes: Optional[List[str]] = None,
+    ) -> Type:
         """
         Load a class from a string.
 
@@ -496,21 +517,39 @@ class ComponentRegistry:
         - "pkg.mod:ClassName"
         - "pkg.mod.ClassName"
         """
+        if not isinstance(class_path, str) or not class_path.strip():
+            raise ValueError(f"Invalid class_path: {class_path!r}")
         if ":" in class_path:
             module_path, class_name = class_path.split(":", 1)
-        else:
+        elif "." in class_path:
             module_path, class_name = class_path.rsplit(".", 1)
+        else:
+            raise ValueError(
+                f"Invalid class_path {class_path!r}: expected 'module:ClassName' or 'module.ClassName'"
+            )
+        ComponentRegistry._validate_module_allowed(
+            module_path, allowed_module_prefixes=allowed_module_prefixes
+        )
+        if not class_name or not class_name.isidentifier():
+            raise ValueError(f"Invalid class name in class_path: {class_path!r}")
         module = importlib.import_module(module_path)
-        return getattr(module, class_name)
+        obj = getattr(module, class_name)
+        if not callable(obj):
+            raise ValueError(f"Resolved object {class_path!r} is not callable")
+        return obj
 
     def register_component_class_path(
         self,
         component_type: str,
         name: str,
         class_path: str,
+        allowed_module_prefixes: Optional[List[str]] = None,
     ) -> None:
         """Register a component by class path."""
-        cls = self.load_class(class_path)
+        cls = self.load_class(
+            class_path,
+            allowed_module_prefixes=allowed_module_prefixes,
+        )
         # register_component supports programmatic registration when cls is provided
         self.register_component(component_type, name, cls)
     

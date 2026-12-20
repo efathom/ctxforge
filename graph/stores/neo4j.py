@@ -55,7 +55,28 @@ class Neo4jGraphStore(IGraphStore):
         )
         self._database: Optional[str] = config.database
         self._initialized = False
-        self._entity_label = config.entity_label or "__Entity__"
+        self._entity_label = self._validate_cypher_identifier(
+            config.entity_label or "__Entity__", "entity_label"
+        )
+        self._fulltext_entity_index = self._validate_cypher_identifier(
+            config.fulltext_entity_index_name, "fulltext_entity_index_name"
+        )
+        self._fulltext_edge_index = self._validate_cypher_identifier(
+            config.fulltext_edge_index_name, "fulltext_edge_index_name"
+        )
+        self._vector_index_name = self._validate_cypher_identifier(
+            config.vector_index_name, "vector_index_name"
+        )
+
+    @staticmethod
+    def _validate_cypher_identifier(value: str, field_name: str) -> str:
+        """Validate a Cypher label/index identifier to prevent Cypher injection."""
+        cleaned = (value or "").strip()
+        if not cleaned or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", cleaned):
+            raise ValueError(
+                f"Invalid Cypher identifier for {field_name}: {value!r}"
+            )
+        return cleaned
 
     async def close(self) -> None:
         """Close the underlying Neo4j driver."""
@@ -100,13 +121,13 @@ class Neo4jGraphStore(IGraphStore):
                 # These are optional because some Neo4j deployments disable fulltext procedures.
                 await session.run(
                     f"""
-                    CREATE FULLTEXT INDEX `{self._cfg.fulltext_entity_index_name}` IF NOT EXISTS
+                    CREATE FULLTEXT INDEX `{self._fulltext_entity_index}` IF NOT EXISTS
                     FOR (n:`{self._entity_label}`) ON EACH [n.name, n.summary, n.attributes_text]
                     """
                 )
                 await session.run(
                     f"""
-                    CREATE FULLTEXT INDEX `{self._cfg.fulltext_edge_index_name}` IF NOT EXISTS
+                    CREATE FULLTEXT INDEX `{self._fulltext_edge_index}` IF NOT EXISTS
                     FOR ()-[r]-() ON EACH [r.fact]
                     """
                 )
@@ -128,7 +149,7 @@ class Neo4jGraphStore(IGraphStore):
                     dims = int(self._cfg.vector_dimensions)
                     await session.run(
                         f"""
-                        CREATE VECTOR INDEX `{self._cfg.vector_index_name}` IF NOT EXISTS
+                        CREATE VECTOR INDEX `{self._vector_index_name}` IF NOT EXISTS
                         FOR (n:`{self._entity_label}`) ON (n.name_embedding)
                         OPTIONS {{
                           indexConfig: {{
@@ -318,10 +339,27 @@ class Neo4jGraphStore(IGraphStore):
             return value.replace(tzinfo=timezone.utc)
         return value.astimezone(timezone.utc)
 
+    def _to_py_datetime(self, value: Any) -> Optional[datetime]:
+        """Convert Neo4j DateTime or Python datetime into a Python datetime."""
+        if value is None:
+            return None
+        if isinstance(value, datetime):
+            return value
+        to_native = getattr(value, "to_native", None)
+        if callable(to_native):
+            native = to_native()
+            if isinstance(native, datetime):
+                return native
+        return None
+
     def _is_far_future(self, value: Any) -> bool:
         try:
-            if isinstance(value, datetime):
-                return (value.year >= 9999)
+            dt = self._to_py_datetime(value)
+            if dt is not None:
+                return dt.year >= 9999
+            year = getattr(value, "year", None)
+            if isinstance(year, int):
+                return year >= 9999
         except Exception:
             return False
         return False
@@ -411,6 +449,7 @@ class Neo4jGraphStore(IGraphStore):
         async with self._driver.session(database=self._database) as session:
             for label_key, rows in grouped.items():
                 labels_clause = labels_clause_by_key.get(label_key, "")
+                extra_labels_stmt = f"SET node{labels_clause}" if labels_clause else ""
                 await session.run(
                     f"""
                     UNWIND $rows AS row
@@ -421,7 +460,7 @@ class Neo4jGraphStore(IGraphStore):
                         node.attributes_text = row.attributes_text,
                         node.name_embedding = row.name_embedding,
                         node.updated_at = datetime()
-                    SET node{labels_clause}
+                    {extra_labels_stmt}
                     """,
                     rows=rows,
                 )
@@ -502,9 +541,9 @@ class Neo4jGraphStore(IGraphStore):
             )
             edges: List[GraphEdge] = []
             async for row in result:
-                invalid_at = row.get("invalid_at")
-                if self._is_far_future(invalid_at):
-                    invalid_at = None
+                raw_invalid = row.get("invalid_at")
+                invalid_at = None if self._is_far_future(raw_invalid) else self._to_py_datetime(raw_invalid)
+                valid_at = self._to_py_datetime(row.get("valid_at"))
                 edges.append(
                     GraphEdge(
                         edge_id=row.get("edge_id"),
@@ -515,7 +554,7 @@ class Neo4jGraphStore(IGraphStore):
                         fact=(row.get("fact") or None),
                         labels=list(row.get("labels") or []),
                         attributes=self._json_loads(row.get("attributes_json")),
-                        valid_at=row.get("valid_at"),
+                        valid_at=valid_at,
                         invalid_at=invalid_at,
                     )
                 )
@@ -660,10 +699,16 @@ class Neo4jGraphStore(IGraphStore):
             return out.nodes
 
         async with self._driver.session(database=self._database) as session:
+            # Oversample global vector index before post-filtering by scope_id / labels / ids
+            # to avoid starving tenants in multi-tenant graphs.
+            query_k = max(limit * 10, 100) if limit > 0 else 0
+
             async def run_and_collect() -> List[GraphNode]:
+                if limit <= 0:
+                    return []
                 result = await session.run(
                     """
-                    CALL db.index.vector.queryNodes($index_name, $k, $vector) YIELD node, score
+                    CALL db.index.vector.queryNodes($index_name, $query_k, $vector) YIELD node, score
                     WHERE node.scope_id = $scope_id
                       AND (size($node_labels) = 0 OR any(l IN $node_labels WHERE l IN labels(node)))
                       AND (size($node_ids) = 0 OR node.node_id IN $node_ids)
@@ -674,10 +719,11 @@ class Neo4jGraphStore(IGraphStore):
                            node.summary AS summary,
                            node.name_embedding AS name_embedding
                     ORDER BY score DESC
-                    LIMIT $k
+                    LIMIT $limit
                     """,
-                    index_name=self._cfg.vector_index_name,
-                    k=limit,
+                    index_name=self._vector_index_name,
+                    query_k=query_k,
+                    limit=limit,
                     vector=[float(x) for x in (query_vector or [])],
                     scope_id=scope_id,
                     node_labels=node_labels,
@@ -908,7 +954,7 @@ class Neo4jGraphStore(IGraphStore):
                           AND ($center_node_id IS NULL OR startNode(r).node_id = $center_node_id OR endNode(r).node_id = $center_node_id)
                           AND (size($edge_types) = 0 OR type(r) IN $edge_types)
                           AND (size($edge_ids) = 0 OR r.edge_id IN $edge_ids)
-                          AND (NOT $valid_only OR r.invalid_at > $as_of)
+                          AND (NOT $valid_only OR (r.valid_at <= $as_of AND r.invalid_at > $as_of))
                         RETURN r.edge_id AS edge_id,
                                startNode(r).node_id AS source_node_id,
                                endNode(r).node_id AS target_node_id,
@@ -933,9 +979,9 @@ class Neo4jGraphStore(IGraphStore):
                     )
                     edges: List[GraphEdge] = []
                     async for row in ft:
-                        invalid_at = row.get("invalid_at")
-                        if self._is_far_future(invalid_at):
-                            invalid_at = None
+                        raw_invalid = row.get("invalid_at")
+                        invalid_at = None if self._is_far_future(raw_invalid) else self._to_py_datetime(raw_invalid)
+                        valid_at = self._to_py_datetime(row.get("valid_at"))
                         edges.append(
                             GraphEdge(
                                 edge_id=row.get("edge_id"),
@@ -946,7 +992,7 @@ class Neo4jGraphStore(IGraphStore):
                                 fact=(row.get("fact") or None),
                                 labels=list(row.get("labels") or []),
                                 attributes=self._json_loads(row.get("attributes_json")),
-                                valid_at=row.get("valid_at"),
+                                valid_at=valid_at,
                                 invalid_at=invalid_at,
                             )
                         )
@@ -962,7 +1008,7 @@ class Neo4jGraphStore(IGraphStore):
                 WHERE
                   ($center_node_id IS NULL OR s.node_id = $center_node_id OR t.node_id = $center_node_id)
                   AND (size($edge_types) = 0 OR type(r) IN $edge_types)
-                  AND (NOT $valid_only OR r.invalid_at > $as_of)
+                  AND (NOT $valid_only OR (r.valid_at <= $as_of AND r.invalid_at > $as_of))
                   AND (size($edge_ids) = 0 OR r.edge_id IN $edge_ids)
                   AND (
                     $q = "" OR
@@ -994,9 +1040,9 @@ class Neo4jGraphStore(IGraphStore):
             )
             edges: List[GraphEdge] = []
             async for row in result:
-                invalid_at = row.get("invalid_at")
-                if self._is_far_future(invalid_at):
-                    invalid_at = None
+                raw_invalid = row.get("invalid_at")
+                invalid_at = None if self._is_far_future(raw_invalid) else self._to_py_datetime(raw_invalid)
+                valid_at = self._to_py_datetime(row.get("valid_at"))
                 edges.append(
                     GraphEdge(
                         edge_id=row.get("edge_id"),
@@ -1007,7 +1053,7 @@ class Neo4jGraphStore(IGraphStore):
                         fact=(row.get("fact") or None),
                         labels=list(row.get("labels") or []),
                         attributes=self._json_loads(row.get("attributes_json")),
-                        valid_at=row.get("valid_at"),
+                        valid_at=valid_at,
                         invalid_at=invalid_at,
                     )
                 )

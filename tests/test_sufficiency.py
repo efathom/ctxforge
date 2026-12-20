@@ -518,8 +518,7 @@ class TestProgressiveRetrieval:
         async def retriever(limit: int) -> List[MockMemoryItem]:
             return [MockMemoryItem(f"Item {i}") for i in range(limit)]
 
-        # With initial=5, max=20: iter1=5, iter2=10, then 20>=20 breaks
-        # So we get 2 iterations before max_limit is reached
+        # With initial=5, max=20: iter1=5, iter2=10, iter3=20 (reaches max_limit & max_iterations=3)
         results, judgment, stats = await service.progressive_retrieve(
             query="test",
             retriever_func=retriever,
@@ -527,7 +526,8 @@ class TestProgressiveRetrieval:
             max_limit=20,
         )
 
-        assert stats.total_iterations == 2  # Hits max_limit after 2 iterations
+        assert stats.total_iterations == 3
+        assert stats.final_results == 20
         assert judgment.verdict == SufficiencyVerdict.UNCERTAIN
         assert "Max" in judgment.reasoning
 

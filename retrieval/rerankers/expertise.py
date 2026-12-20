@@ -192,20 +192,24 @@ class ExpertiseDiversityReranker(ContentSimilarityMixin, ExpertiseRerankerBase):
         top_k: Optional[int] = None,
     ) -> List[ExpertiseRetrievalResult]:
         """Rerank using MMR for diversity."""
+        import math
+
+        if top_k is not None and top_k <= 0:
+            return []
         if len(results) <= 1:
-            return results
+            return results[:top_k] if top_k is not None else results
         
         selected: List[ExpertiseRetrievalResult] = []
         remaining = list(results)
-        limit = top_k or len(results)
+        limit = top_k if top_k is not None else len(results)
         
         while remaining and len(selected) < limit:
             best_result = None
             best_mmr = float('-inf')
             
             for candidate in remaining:
-                # Relevance component
-                relevance = candidate.score
+                # Relevance component (guard NaN / non-finite scores)
+                relevance = candidate.score if math.isfinite(candidate.score) else 0.0
                 
                 # Diversity component (max similarity to already selected)
                 if selected:
@@ -223,17 +227,18 @@ class ExpertiseDiversityReranker(ContentSimilarityMixin, ExpertiseRerankerBase):
                 mmr = (1 - self._diversity_weight) * relevance - \
                       self._diversity_weight * max_similarity
                 
-                if mmr > best_mmr:
+                if best_result is None or mmr > best_mmr:
                     best_mmr = mmr
                     best_result = candidate
             
-            if best_result:
-                selected.append(self._create_result(
-                    original=best_result,
-                    new_score=best_result.score,
-                    method_suffix=self.name,
-                    extra_metadata={"mmr_score": best_mmr},
-                ))
-                remaining.remove(best_result)
+            if best_result is None:
+                break
+            selected.append(self._create_result(
+                original=best_result,
+                new_score=best_result.score,
+                method_suffix=self.name,
+                extra_metadata={"mmr_score": best_mmr},
+            ))
+            remaining.remove(best_result)
         
         return selected

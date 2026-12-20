@@ -11,12 +11,13 @@ Notes:
 import asyncio
 import json
 import logging
+import math
 import os
 import random
 import ssl
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, AsyncIterator, Dict, List, Optional
 
@@ -94,7 +95,7 @@ class AzureOpenAIConfig:
         max_retries: Maximum retry attempts for transient failures (in addition to SDK defaults).
     """
 
-    api_key: str
+    api_key: str = field(repr=False)
     azure_endpoint: str
     api_version: str = "2024-02-15-preview"
     deployment: str = "gpt-4"
@@ -136,6 +137,7 @@ class AzureOpenAILLMProvider(ILLMProvider):
     def __init__(self, config: AzureOpenAIConfig):
         self._config = config
         self._client = None
+        self._http_client = None
 
     @property
     def name(self) -> str:
@@ -157,6 +159,7 @@ class AzureOpenAILLMProvider(ILLMProvider):
                 ) from None
 
             http_client = _create_async_http_client(self._config)
+            self._http_client = http_client
             self._client = AsyncAzureOpenAI(
                 api_key=self._config.api_key,
                 azure_endpoint=self._config.azure_endpoint,
@@ -166,6 +169,25 @@ class AzureOpenAILLMProvider(ILLMProvider):
                 max_retries=0,  # we implement explicit retries below for better visibility/control
             )
         return self._client
+
+    async def close(self) -> None:
+        """Close the underlying AsyncAzureOpenAI and custom httpx clients."""
+        if self._client is not None:
+            close_fn = getattr(self._client, "close", None)
+            if callable(close_fn):
+                res = close_fn()
+                if hasattr(res, "__await__"):
+                    await res
+            self._client = None
+        if self._http_client is not None:
+            aclose_fn = getattr(self._http_client, "aclose", None)
+            if callable(aclose_fn):
+                await aclose_fn()
+            self._http_client = None
+
+    async def aclose(self) -> None:
+        """Async close alias."""
+        await self.close()
 
     def _is_retryable(self, e: Exception) -> bool:
         """
@@ -204,8 +226,8 @@ class AzureOpenAILLMProvider(ILLMProvider):
                 delay = min(max_delay, base_delay * (2**attempt))
                 delay = delay * (0.75 + 0.5 * random.random())
                 retry_after = _retry_after_seconds_from_exception(e)
-                if retry_after is not None:
-                    delay = max(delay, float(retry_after))
+                if retry_after is not None and math.isfinite(retry_after) and retry_after >= 0:
+                    delay = min(60.0, max(delay, float(retry_after)))
 
                 # Best-effort details for debugging transient gateway issues.
                 req = getattr(e, "request", None)
@@ -343,15 +365,26 @@ class AzureOpenAILLMProvider(ILLMProvider):
 
                     fname = f"azure_chat_5xx_{int(time.time())}_{uuid.uuid4().hex[:8]}.json"
                     out_path = os.path.join(out_dir, fname)
-                    with open(out_path, "w") as f:
-                        json.dump(payload, f, indent=2)
+
+                    def _write_failure_dump(path: str, data: Dict[str, Any]) -> None:
+                        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                        with os.fdopen(fd, "w", encoding="utf-8") as f:
+                            json.dump(data, f, indent=2)
+
+                    await asyncio.to_thread(_write_failure_dump, out_path, payload)
                     logger.warning(f"Captured Azure chat 5xx payload to: {out_path}")
             except Exception:
                 # Never mask the original exception.
                 pass
             raise
 
-        content = resp.choices[0].message.content or ""
+        choices = getattr(resp, "choices", None) or []
+        first_choice = choices[0] if choices else None
+        content = (
+            (getattr(getattr(first_choice, "message", None), "content", None) or "")
+            if first_choice
+            else ""
+        )
         usage = getattr(resp, "usage", None)
         input_tokens = int(getattr(usage, "prompt_tokens", 0) or 0) if usage else 0
         output_tokens = int(getattr(usage, "completion_tokens", 0) or 0) if usage else 0
@@ -367,7 +400,7 @@ class AzureOpenAILLMProvider(ILLMProvider):
             input_tokens=input_tokens,
             output_tokens=output_tokens,
             total_tokens=total_tokens,
-            finish_reason=getattr(resp.choices[0], "finish_reason", None),
+            finish_reason=getattr(first_choice, "finish_reason", None) if first_choice else None,
             latency_ms=(time.time() - start) * 1000,
             raw_response=resp.model_dump(),
         )
@@ -384,13 +417,15 @@ class AzureOpenAILLMProvider(ILLMProvider):
 
     def count_tokens(self, text: str, model: Optional[str] = None) -> int:
         # Best-effort heuristic until tokenizer_provider is wired in engine.
+        if not text:
+            return 0
         return int(len(text.split()) * 1.3)
 
     def count_message_tokens(self, messages: List[ChatMessage], model: Optional[str] = None) -> int:
         total = 0
         for m in messages:
             total += 4  # role overhead heuristic
-            total += self.count_tokens(m.content, model=model)
+            total += self.count_tokens(m.content or "", model=model)
         return total
 
 
@@ -400,6 +435,7 @@ class AzureOpenAIEmbeddingProvider(IEmbeddingProvider):
     def __init__(self, config: AzureOpenAIConfig):
         self._config = config
         self._client = None
+        self._http_client = None
         self._dimensions: Optional[int] = None
 
     @property
@@ -427,6 +463,7 @@ class AzureOpenAIEmbeddingProvider(IEmbeddingProvider):
                 ) from None
 
             http_client = _create_async_http_client(self._config)
+            self._http_client = http_client
             self._client = AsyncAzureOpenAI(
                 api_key=self._config.api_key,
                 azure_endpoint=self._config.azure_endpoint,
@@ -436,6 +473,25 @@ class AzureOpenAIEmbeddingProvider(IEmbeddingProvider):
                 max_retries=0,  # explicit retries below for better visibility/control
             )
         return self._client
+
+    async def close(self) -> None:
+        """Close the underlying AsyncAzureOpenAI and custom httpx clients."""
+        if self._client is not None:
+            close_fn = getattr(self._client, "close", None)
+            if callable(close_fn):
+                res = close_fn()
+                if hasattr(res, "__await__"):
+                    await res
+            self._client = None
+        if self._http_client is not None:
+            aclose_fn = getattr(self._http_client, "aclose", None)
+            if callable(aclose_fn):
+                await aclose_fn()
+            self._http_client = None
+
+    async def aclose(self) -> None:
+        """Async close alias."""
+        await self.close()
 
     def _is_retryable(self, e: Exception) -> bool:
         """
@@ -472,8 +528,8 @@ class AzureOpenAIEmbeddingProvider(IEmbeddingProvider):
                 delay = min(max_delay, base_delay * (2**attempt))
                 delay = delay * (0.75 + 0.5 * random.random())
                 retry_after = _retry_after_seconds_from_exception(e)
-                if retry_after is not None:
-                    delay = max(delay, float(retry_after))
+                if retry_after is not None and math.isfinite(retry_after) and retry_after >= 0:
+                    delay = min(60.0, max(delay, float(retry_after)))
 
                 req = getattr(e, "request", None)
                 req_url = None

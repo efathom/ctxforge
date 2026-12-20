@@ -3,6 +3,7 @@ LLM-based rerankers.
 """
 
 import json
+import math
 from typing import Any, Dict, Generic, List, Optional, TypeVar
 
 from ctxforge.engine.registry import registry
@@ -59,8 +60,11 @@ class LLMContextReranker(Generic[TItem], IContextReranker[TItem]):
     ) -> List[ContextRetrievalResult[TItem]]:
         if not results:
             return results
+        if top_k is not None and top_k <= 0:
+            return []
 
-        candidates = results[:top_k] if top_k else list(results)
+        # Rerank ALL candidates before truncating to top_k
+        candidates = list(results)
 
         user_content_lines = [
             f"Query: {query}",
@@ -79,15 +83,15 @@ class LLMContextReranker(Generic[TItem], IContextReranker[TItem]):
         resp = await self._llm.chat(messages=messages, model=self._model, temperature=0.0, max_tokens=800)
         json_str = extract_json_from_text(resp.content or "")
         if not json_str:
-            return candidates
+            return candidates[:top_k] if top_k is not None else candidates
 
         try:
             data = json.loads(json_str)
         except json.JSONDecodeError:
-            return candidates
+            return candidates[:top_k] if top_k is not None else candidates
 
         if not isinstance(data, list):
-            return candidates
+            return candidates[:top_k] if top_k is not None else candidates
 
         score_by_id: Dict[str, float] = {}
         for item in data:
@@ -99,6 +103,8 @@ class LLMContextReranker(Generic[TItem], IContextReranker[TItem]):
                 try:
                     score_f = float(score)
                 except (TypeError, ValueError):
+                    continue
+                if not math.isfinite(score_f):
                     continue
                 score_by_id[mid] = max(0.0, min(1.0, score_f))
 

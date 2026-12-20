@@ -62,20 +62,20 @@ class RedisMemoryStore(IMemoryStore):
         await self.disconnect()
     
     def _memory_key(self, memory_id: str) -> str:
-        """Get the Redis key for a memory."""
-        return f"{self.config.memory_prefix}{memory_id}"
+        """Get the Redis key for a memory (namespaced under data: to prevent index collisions)."""
+        return f"{self.config.memory_prefix}data:{memory_id}"
     
     def _user_memories_key(self, user_id: str) -> str:
         """Get the Redis key for user's memory index."""
-        return f"{self.config.memory_prefix}user:{user_id}"
+        return f"{self.config.memory_prefix}idx:user:{user_id}"
     
     def _type_index_key(self, user_id: str, memory_type: MemoryType) -> str:
         """Get the Redis key for type-based index."""
-        return f"{self.config.memory_prefix}type:{user_id}:{memory_type.value}"
+        return f"{self.config.memory_prefix}idx:type:{user_id}:{memory_type.value}"
     
     def _tag_index_key(self, user_id: str, tag: str) -> str:
         """Get the Redis key for tag-based index."""
-        return f"{self.config.memory_prefix}tag:{user_id}:{tag}"
+        return f"{self.config.memory_prefix}idx:tag:{user_id}:{tag}"
     
     def _serialize_memory(self, item: MemoryItem) -> str:
         """Serialize a memory to JSON."""

@@ -5,6 +5,7 @@ Orchestrates learning loops with reflection and curation,
 inspired by ACE's training loop in ace.py.
 """
 
+import inspect
 import logging
 import time
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
@@ -294,6 +295,26 @@ class ExpertiseTrainer:
         
         return step_result.post_train_correct, state
     
+    async def _retrieve_items(
+        self,
+        query: str,
+        expertise_id: str,
+        limit: int = 10,
+    ) -> List[Any]:
+        """Retrieve expertise items supporting both IExpertiseRetriever (`limit`) and legacy (`top_k`)."""
+        sig = inspect.signature(self._retriever.retrieve)
+        if "limit" in sig.parameters:
+            return await self._retriever.retrieve(
+                query=query,
+                expertise_id=expertise_id,
+                limit=limit,
+            )
+        return await self._retriever.retrieve(
+            query=query,
+            expertise_id=expertise_id,
+            top_k=limit,
+        )
+
     async def _train_single_sample(
         self,
         expertise: Expertise,
@@ -323,10 +344,10 @@ class ExpertiseTrainer:
             TrainingStepResult with details
         """
         # 1. Retrieve relevant expertise items
-        items = await self._retriever.retrieve(
+        items = await self._retrieve_items(
             query=sample.question,
             expertise_id=expertise.expertise_id,
-            top_k=10,
+            limit=10,
         )
         items_used = [item.item_id for item in items if hasattr(item, 'item_id')]
         
@@ -420,9 +441,13 @@ class ExpertiseTrainer:
                 )
                 
                 if plan.has_operations:
-                    # Apply changes to expertise
+                    # Apply changes to expertise without double-incrementing version
+                    prev_version = expertise.version
                     expertise.items = updated_expertise.items
-                    expertise.increment_version()
+                    if updated_expertise.version > prev_version:
+                        expertise.version = updated_expertise.version
+                    else:
+                        expertise.increment_version()
                     curation_applied = True
                     
                     if config.verbose:
@@ -432,10 +457,10 @@ class ExpertiseTrainer:
         
         # 5. Generate post-train answer
         # Reload items (may have changed from curation)
-        items = await self._retriever.retrieve(
+        items = await self._retrieve_items(
             query=sample.question,
             expertise_id=expertise.expertise_id,
-            top_k=10,
+            limit=10,
         )
         post_answer = await self._generate_answer(sample, items, reflection=None)
         post_correct = self._processor.answer_is_correct(post_answer, sample.target)
@@ -492,12 +517,16 @@ class ExpertiseTrainer:
         
         prompt = "\n".join(parts)
         
-        # Generate response
-        response = await self._llm.generate([
-            {"role": "user", "content": prompt}
-        ])
+        # Generate response (supports both ILLMProvider.generate(prompt: str) and legacy message-list mocks)
+        sig = inspect.signature(self._llm.generate)
+        params = list(sig.parameters.values())
+        if params and params[0].name == "messages":
+            response = await self._llm.generate([{"role": "user", "content": prompt}])
+        else:
+            response = await self._llm.generate(prompt)
+        response_text = str(response.content or "") if hasattr(response, "content") else str(response or "")
         
-        return self._processor.extract_answer(response)
+        return self._processor.extract_answer(response_text)
     
     def _format_expertise(self, items: List[Any]) -> str:
         """Format expertise items in ACE style."""

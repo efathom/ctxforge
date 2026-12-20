@@ -6,7 +6,7 @@ type safety, validation, and easy serialization.
 """
 
 from enum import Enum
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Union
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -129,7 +129,7 @@ class SessionStoreConfig(BaseModel):
 class MemoryVectorStoreConfig(BaseModel):
     """Configuration for the memory vector index backend."""
 
-    backend: VectorStoreType = VectorStoreType.MEMORY
+    backend: Union[VectorStoreType, str] = VectorStoreType.MEMORY
     connection_string: Optional[str] = None
     index_name: str = "agent_memories"
 
@@ -138,6 +138,21 @@ class MemoryVectorStoreConfig(BaseModel):
 
     # Backend-specific settings
     extra_params: Dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator("backend", mode="before")
+    @classmethod
+    def _coerce_backend(cls, v: Any) -> Union[VectorStoreType, str]:
+        if isinstance(v, VectorStoreType):
+            return v
+        if isinstance(v, str):
+            norm = v.strip().lower()
+            if not norm:
+                raise ValueError("vector store backend must be non-empty")
+            try:
+                return VectorStoreType(norm)
+            except ValueError:
+                return norm
+        return v
 
 
 class MemoryStoreConfig(BaseModel):
@@ -183,10 +198,12 @@ class MemoryStoreConfig(BaseModel):
         vector = dict(d.get("vector") or {})
 
         legacy_backend = d.get("backend")
+        is_persistence_backend = False
         if legacy_backend is not None:
             backend_s = str(legacy_backend).lower()
             # If legacy backend matches a persistence backend, treat it as store_backend.
             if backend_s in {e.value for e in StorageBackendType}:
+                is_persistence_backend = backend_s != StorageBackendType.MEMORY.value
                 d.setdefault("store_backend", backend_s)
                 # If vector backend not explicitly provided, keep vector disabled by default.
                 vector.setdefault("backend", vector.get("backend", VectorStoreType.MEMORY.value))
@@ -196,15 +213,22 @@ class MemoryStoreConfig(BaseModel):
                 vector["backend"] = backend_s
                 d.setdefault("store_backend", StorageBackendType.MEMORY.value)
 
-        # Legacy vector fields promoted into vector.*
+        # Legacy connection_string/extra_params route to store_* when targeting a DB store,
+        # otherwise promote into vector.*
         if "connection_string" in d and d.get("connection_string") is not None:
-            vector["connection_string"] = d.get("connection_string")
+            if is_persistence_backend:
+                d.setdefault("store_connection_string", d.get("connection_string"))
+            else:
+                vector["connection_string"] = d.get("connection_string")
         if "index_name" in d and d.get("index_name") is not None:
             vector["index_name"] = d.get("index_name")
         if "embedding" in d and d.get("embedding") is not None:
             vector["embedding"] = d.get("embedding")
         if "extra_params" in d and d.get("extra_params") is not None:
-            vector["extra_params"] = d.get("extra_params")
+            if is_persistence_backend:
+                d.setdefault("store_extra_params", d.get("extra_params"))
+            else:
+                vector["extra_params"] = d.get("extra_params")
 
         if vector:
             d["vector"] = vector
@@ -234,17 +258,33 @@ class ExpertiseVectorStoreConfig(BaseModel):
     Separate from memory vector store (Option B).
     """
 
-    backend: VectorStoreType = VectorStoreType.MEMORY
+    backend: Union[VectorStoreType, str] = VectorStoreType.MEMORY
     connection_string: Optional[str] = None
     index_name: str = "expertise_items"
     embedding: EmbeddingConfig = Field(default_factory=EmbeddingConfig)
     extra_params: Dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator("backend", mode="before")
+    @classmethod
+    def _coerce_backend(cls, v: Any) -> Union[VectorStoreType, str]:
+        if isinstance(v, VectorStoreType):
+            return v
+        if isinstance(v, str):
+            norm = v.strip().lower()
+            if not norm:
+                raise ValueError("expertise vectorstore backend must be non-empty")
+            try:
+                return VectorStoreType(norm)
+            except ValueError:
+                return norm
+        return v
 
 
 class ExpertiseRetrievalConfig(BaseModel):
     """Configuration for expertise retrieval."""
 
     enabled: bool = True
+    retriever_backend: Optional[str] = None
     default_limit: int = Field(default=10, ge=1)
     min_score: float = Field(default=0.0, ge=0.0, le=1.0)
     min_effectiveness: float = Field(default=0.0, ge=0.0, le=1.0)
@@ -575,10 +615,13 @@ class PluginsConfig(BaseModel):
 
     - modules: imported for side effects OR may expose register(registry) callable
     - registrations: explicit class-path registrations
+    - allowed_module_prefixes: optional allowlist of dotted module prefixes
+      permitted for dynamic imports/class loading
     """
 
     modules: List[str] = Field(default_factory=list)
     registrations: List[PluginRegistration] = Field(default_factory=list)
+    allowed_module_prefixes: Optional[List[str]] = None
 
 
 class TaskModelRoutingConfig(BaseModel):
@@ -1226,6 +1269,7 @@ class EngineConfig(BaseModel):
     name: str = "ctxforge"
     version: str = "0.1.0"
     debug: bool = False
+    tokenizer_backend: Optional[str] = None
     
     # Component configurations
     llm: LLMConfig = Field(default_factory=LLMConfig)

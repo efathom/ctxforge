@@ -143,48 +143,54 @@ class MySQLExpertiseStore(IExpertiseStore):
         
         try:
             async with self._conn_manager.acquire() as conn:
-                async with conn.cursor() as cur:
-                    # Upsert expertise
-                    await cur.execute(
-                        """
-                        INSERT INTO expertise (
-                            expertise_id, name, domain, description, version, token_budget,
-                            next_item_id, metadata, created_at, updated_at
-                        ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-                        ON DUPLICATE KEY UPDATE
-                            name = VALUES(name),
-                            domain = VALUES(domain),
-                            description = VALUES(description),
-                            version = VALUES(version),
-                            token_budget = VALUES(token_budget),
-                            next_item_id = VALUES(next_item_id),
-                            metadata = VALUES(metadata),
-                            updated_at = VALUES(updated_at)
-                        """,
-                        (
-                            expertise.expertise_id,
-                            expertise.name,
-                            expertise.domain,
-                            expertise.description,
-                            expertise.version,
-                            expertise.token_budget,
-                            expertise.next_item_id,
-                            json.dumps(expertise.metadata),
-                            expertise.created_at,
-                            datetime.now(timezone.utc),
-                        ),
-                    )
-                    
-                    # Sync items - delete existing and re-insert
-                    await cur.execute(
-                        "DELETE FROM expertise_items WHERE expertise_id = %s",
-                        (expertise.expertise_id,),
-                    )
-                    
-                    for item in expertise.items:
-                        await self._insert_item(cur, expertise.expertise_id, item)
-                    
+                # Explicitly start a transaction so DELETE + INSERTs are atomic even when autocommit=True.
+                await conn.begin()
+                try:
+                    async with conn.cursor() as cur:
+                        # Upsert expertise
+                        await cur.execute(
+                            """
+                            INSERT INTO expertise (
+                                expertise_id, name, domain, description, version, token_budget,
+                                next_item_id, metadata, created_at, updated_at
+                            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                            ON DUPLICATE KEY UPDATE
+                                name = VALUES(name),
+                                domain = VALUES(domain),
+                                description = VALUES(description),
+                                version = VALUES(version),
+                                token_budget = VALUES(token_budget),
+                                next_item_id = VALUES(next_item_id),
+                                metadata = VALUES(metadata),
+                                updated_at = VALUES(updated_at)
+                            """,
+                            (
+                                expertise.expertise_id,
+                                expertise.name,
+                                expertise.domain,
+                                expertise.description,
+                                expertise.version,
+                                expertise.token_budget,
+                                expertise.next_item_id,
+                                json.dumps(expertise.metadata),
+                                expertise.created_at,
+                                datetime.now(timezone.utc),
+                            ),
+                        )
+                        
+                        # Sync items - delete existing and re-insert atomically
+                        await cur.execute(
+                            "DELETE FROM expertise_items WHERE expertise_id = %s",
+                            (expertise.expertise_id,),
+                        )
+                        
+                        for item in expertise.items:
+                            await self._insert_item(cur, expertise.expertise_id, item)
+                        
                     await conn.commit()
+                except Exception:
+                    await conn.rollback()
+                    raise
         
         except Exception as e:
             raise StorageError(f"Failed to save expertise: {e}") from e

@@ -400,7 +400,7 @@ class RetrievalControllerService:
             new_mems: List[MemoryItem] = []
             fast_path_hit = False
             if self._fast_path_retriever is not None and self._rcfg.sources.memory:
-                fp_result = self._fast_path_retriever.try_fast_path(query)
+                fp_result = self._fast_path_retriever.try_fast_path(query, scope_id=user_id)
                 if fp_result.hit:
                     fast_path_hit = True
                     new_mems = fp_result.memories

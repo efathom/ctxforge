@@ -60,12 +60,12 @@ class RedisSessionStore(ISessionStore):
         await self.disconnect()
     
     def _session_key(self, session_id: str) -> str:
-        """Get the Redis key for a session."""
-        return f"{self.config.session_prefix}{session_id}"
+        """Get the Redis key for a session (namespaced under data: to prevent index collisions)."""
+        return f"{self.config.session_prefix}data:{session_id}"
     
     def _user_sessions_key(self, user_id: str) -> str:
         """Get the Redis key for user's session list."""
-        return f"{self.config.session_prefix}user:{user_id}"
+        return f"{self.config.session_prefix}idx:user:{user_id}"
     
     def _serialize_session(self, session: Session) -> str:
         """Serialize a session to JSON."""
@@ -117,27 +117,37 @@ class RedisSessionStore(ISessionStore):
                             actual_version=current.version,
                         )
                 
-                # Increment version
-                session.increment_version()
+                # Prepare incremented copy without mutating caller's session before commit
+                candidate = session.model_copy(deep=True)
+                candidate.increment_version()
                 
                 # Start transaction
                 pipe.multi()
                 pipe.set(
                     key,
-                    self._serialize_session(session),
+                    self._serialize_session(candidate),
                     ex=self.config.session_ttl_seconds,
                 )
                 # Add to user's session set with score as timestamp
                 pipe.zadd(
                     user_sessions_key,
-                    {session.session_id: session.updated_at.timestamp()},
+                    {candidate.session_id: candidate.updated_at.timestamp()},
                 )
                 
                 await pipe.execute()
+
+                session.version = candidate.version
+                session.updated_at = candidate.updated_at
                 
+            except ConcurrencyError:
+                raise
             except Exception as e:
-                if "WATCH" in str(e) or isinstance(e, ConcurrencyError):
-                    raise
+                if type(e).__name__ == "WatchError" or "watch" in str(e).lower():
+                    raise ConcurrencyError(
+                        "Session was modified by another process",
+                        session_id=session.session_id,
+                        expected_version=session.version,
+                    ) from e
                 raise StorageError(f"Failed to save session: {e}") from e
     
     async def delete(self, session_id: str) -> bool:

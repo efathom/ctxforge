@@ -64,7 +64,7 @@ class PIIMiddleware(BaseMiddleware):
             pii_types: Types of PII to detect (all by default)
             enabled: Whether middleware is enabled
         """
-        super().__init__(enabled)
+        super().__init__(enabled, fail_closed=stop_on_pii)
         
         self._detector = detector or PIIDetector(enabled_types=pii_types)
         self._redactor = redactor or PIIRedactor(strategy=strategy)

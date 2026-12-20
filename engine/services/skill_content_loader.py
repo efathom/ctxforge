@@ -7,6 +7,7 @@ from a skill directory. Supports progressive disclosure formatting.
 import logging
 import os
 import re
+from pathlib import Path
 from typing import Dict, Tuple
 
 from ctxforge.core.skill import SkillContent
@@ -70,10 +71,20 @@ class SkillContentLoader:
         return frontmatter
 
     @staticmethod
+    def _is_within_dir(path: str, root_resolved: Path) -> bool:
+        """Return True iff path resolves strictly inside root_resolved (blocks symlink escapes)."""
+        try:
+            resolved = Path(path).resolve()
+            return resolved.is_relative_to(root_resolved)
+        except OSError:
+            return False
+
+    @staticmethod
     def load_from_directory(
         skill_dir: str,
         max_script_chars: int = 4000,
         max_ref_chars: int = 8000,
+        max_skill_md_chars: int = 200_000,
     ) -> SkillContent:
         """Load a SkillContent from a skill directory.
 
@@ -91,43 +102,54 @@ class SkillContentLoader:
             skill_dir: Path to the skill directory.
             max_script_chars: Maximum characters per script file.
             max_ref_chars: Maximum characters per reference file.
+            max_skill_md_chars: Maximum characters to read from SKILL.md.
 
         Returns:
             A SkillContent with instructions, scripts, and references.
 
         Raises:
             FileNotFoundError: If SKILL.md is not found.
+            ValueError: If SKILL.md resolves outside skill_dir.
         """
+        root_resolved = Path(skill_dir).resolve()
         skill_md_path = os.path.join(skill_dir, "SKILL.md")
         if not os.path.isfile(skill_md_path):
             raise FileNotFoundError(
                 f"SKILL.md not found in {skill_dir}"
             )
+        if not SkillContentLoader._is_within_dir(skill_md_path, root_resolved):
+            raise ValueError(
+                f"SKILL.md resolves outside skill directory: {skill_dir}"
+            )
 
         with open(skill_md_path, "r", encoding="utf-8") as f:
-            raw = f.read()
+            raw = f.read(max_skill_md_chars)
 
         instructions, _ = SkillContentLoader._split_frontmatter(raw)
 
         scripts: Dict[str, str] = {}
         scripts_dir = os.path.join(skill_dir, "scripts")
-        if os.path.isdir(scripts_dir):
+        if os.path.isdir(scripts_dir) and SkillContentLoader._is_within_dir(scripts_dir, root_resolved):
             for fname in sorted(os.listdir(scripts_dir)):
                 fpath = os.path.join(scripts_dir, fname)
+                if not SkillContentLoader._is_within_dir(fpath, root_resolved):
+                    logger.warning("Skipping script symlink escaping skill_dir: %s", fname)
+                    continue
                 if os.path.isfile(fpath):
                     with open(fpath, "r", encoding="utf-8") as f:
-                        content = f.read()
-                    scripts[fname] = content[:max_script_chars]
+                        scripts[fname] = f.read(max_script_chars)
 
         references: Dict[str, str] = {}
         refs_dir = os.path.join(skill_dir, "references")
-        if os.path.isdir(refs_dir):
+        if os.path.isdir(refs_dir) and SkillContentLoader._is_within_dir(refs_dir, root_resolved):
             for fname in sorted(os.listdir(refs_dir)):
                 fpath = os.path.join(refs_dir, fname)
+                if not SkillContentLoader._is_within_dir(fpath, root_resolved):
+                    logger.warning("Skipping reference symlink escaping skill_dir: %s", fname)
+                    continue
                 if os.path.isfile(fpath):
                     with open(fpath, "r", encoding="utf-8") as f:
-                        content = f.read()
-                    references[fname] = content[:max_ref_chars]
+                        references[fname] = f.read(max_ref_chars)
 
         return SkillContent(
             instructions=instructions.strip(),

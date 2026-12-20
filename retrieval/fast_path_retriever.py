@@ -9,7 +9,7 @@ requiring full semantic search.
 import logging
 import re
 from dataclasses import dataclass, field
-from typing import List, Optional
+from typing import Dict, List, Optional
 
 from ctxforge.config.base import RetrievalFastPathConfig
 from ctxforge.core.memory import MemoryItem, MemorySource, MemoryType
@@ -71,20 +71,47 @@ class FastPathRetriever:
             config: Configuration for fast-path behavior
         """
         self._enhanced_index = enhanced_index
+        self._scoped_indexes: Dict[str, EnhancedMemoryIndex] = {}
         self._config = config or RetrievalFastPathConfig()
 
-    def set_enhanced_index(self, enhanced_index: EnhancedMemoryIndex) -> None:
+    def set_enhanced_index(
+        self,
+        enhanced_index: EnhancedMemoryIndex,
+        scope_id: Optional[str] = None,
+    ) -> None:
         """
-        Set or update the enhanced index.
+        Set or update the enhanced index (optionally scoped per user/tenant).
 
         Args:
             enhanced_index: The enhanced memory index to use
+            scope_id: Optional user/tenant scope identifier for isolation
         """
-        self._enhanced_index = enhanced_index
+        if scope_id is not None:
+            self._scoped_indexes[scope_id] = enhanced_index
+        else:
+            self._enhanced_index = enhanced_index
         entity_count = len(enhanced_index.entities) if enhanced_index else 0
-        logger.info(f"Enhanced index loaded with {entity_count} entities")
+        logger.info(
+            "Enhanced index loaded with %d entities (scope=%s)",
+            entity_count,
+            scope_id or "default",
+        )
 
-    def try_fast_path(self, query: str) -> FastPathResult:
+    def _resolve_index(self, scope_id: Optional[str]) -> Optional[EnhancedMemoryIndex]:
+        """Resolve the index for a given scope without leaking across tenants."""
+        if scope_id is not None:
+            if scope_id in self._scoped_indexes:
+                return self._scoped_indexes[scope_id]
+            if self._scoped_indexes:
+                return None
+            return self._enhanced_index
+        return self._enhanced_index
+
+    def try_fast_path(
+        self,
+        query: str,
+        scope_id: Optional[str] = None,
+    ) -> FastPathResult:
         """
         Attempt fast-path lookup for the query.
 
@@ -93,11 +120,13 @@ class FastPathRetriever:
 
         Args:
             query: The user query to process
+            scope_id: Optional user/tenant scope identifier for isolation
 
         Returns:
             FastPathResult with hit=True if successful, hit=False otherwise
         """
-        if not self._config.enabled or not self._enhanced_index:
+        index = self._resolve_index(scope_id)
+        if not self._config.enabled or not index:
             return FastPathResult(hit=False)
 
         query_lower = query.lower()
@@ -105,7 +134,7 @@ class FastPathRetriever:
         # Pattern 1: Count queries ("how many times", "how many X")
         if self._config.detect_count_queries:
             if "how many" in query_lower or "count" in query_lower or "times" in query_lower:
-                result = self._check_count_cache(query, query_lower)
+                result = self._check_count_cache(query, query_lower, index=index)
                 if result.hit and result.confidence >= self._config.min_confidence:
                     logger.info(f"Fast-path cache hit (count query): {result.cache_key}")
                     return result
@@ -113,7 +142,7 @@ class FastPathRetriever:
         # Pattern 2: "All X" queries ("what are all the books")
         if self._config.detect_list_queries:
             if "all " in query_lower or "every " in query_lower or "list " in query_lower:
-                result = self._check_list_cache(query, query_lower)
+                result = self._check_list_cache(query, query_lower, index=index)
                 if result.hit and result.confidence >= self._config.min_confidence:
                     logger.info(f"Fast-path cache hit (list query): {result.cache_key}")
                     return result
@@ -121,7 +150,7 @@ class FastPathRetriever:
         # Pattern 3: Relationship queries ("both X and Y", "X and Y both")
         if self._config.detect_relation_queries:
             if "both" in query_lower and " and " in query_lower:
-                result = self._check_relation_cache(query, query_lower)
+                result = self._check_relation_cache(query, query_lower, index=index)
                 if result.hit and result.confidence >= self._config.min_confidence:
                     logger.info(f"Fast-path cache hit (relation query): {result.cache_key}")
                     return result
@@ -129,7 +158,10 @@ class FastPathRetriever:
         return FastPathResult(hit=False)
 
     def _check_count_cache(
-        self, query: str, query_lower: str
+        self,
+        query: str,
+        query_lower: str,
+        index: Optional[EnhancedMemoryIndex] = None,
     ) -> FastPathResult:
         """
         Check if count query can be answered from cache.
@@ -138,12 +170,15 @@ class FastPathRetriever:
         - "How many times did Alice visit Paris?"
         - "Count of books read by Bob"
         """
+        active_index = index if index is not None else self._enhanced_index
+        if not active_index:
+            return FastPathResult(hit=False)
         # Extract entity name
-        entity_name = self._extract_target_entity(query)
-        if not entity_name or entity_name not in self._enhanced_index.entities:
+        entity_name = self._extract_target_entity(query, index=active_index)
+        if not entity_name or entity_name not in active_index.entities:
             return FastPathResult(hit=False)
 
-        entity_agg = self._enhanced_index.entities[entity_name]
+        entity_agg = active_index.entities[entity_name]
 
         # Look for action in query
         for action, count in entity_agg.event_counts.items():
@@ -177,7 +212,10 @@ class FastPathRetriever:
         return FastPathResult(hit=False)
 
     def _check_list_cache(
-        self, query: str, query_lower: str
+        self,
+        query: str,
+        query_lower: str,
+        index: Optional[EnhancedMemoryIndex] = None,
     ) -> FastPathResult:
         """
         Check if list query can be answered from cache.
@@ -186,11 +224,14 @@ class FastPathRetriever:
         - "What are all the books Alice read?"
         - "List all places Bob visited"
         """
-        entity_name = self._extract_target_entity(query)
-        if not entity_name or entity_name not in self._enhanced_index.entities:
+        active_index = index if index is not None else self._enhanced_index
+        if not active_index:
+            return FastPathResult(hit=False)
+        entity_name = self._extract_target_entity(query, index=active_index)
+        if not entity_name or entity_name not in active_index.entities:
             return FastPathResult(hit=False)
 
-        entity_agg = self._enhanced_index.entities[entity_name]
+        entity_agg = active_index.entities[entity_name]
 
         # Check attribute sets
         for attr_type, values in entity_agg.attribute_sets.items():
@@ -225,7 +266,10 @@ class FastPathRetriever:
         return FastPathResult(hit=False)
 
     def _check_relation_cache(
-        self, query: str, query_lower: str
+        self,
+        query: str,
+        query_lower: str,
+        index: Optional[EnhancedMemoryIndex] = None,
     ) -> FastPathResult:
         """
         Check if relationship query can be answered from relation triples.
@@ -234,9 +278,12 @@ class FastPathRetriever:
         - "What do Alice and Bob both like?"
         - "Both Alice and Bob visited..."
         """
+        active_index = index if index is not None else self._enhanced_index
+        if not active_index:
+            return FastPathResult(hit=False)
         # Extract entity names that exist in the index
         all_matches = re.findall(r"\b([A-Z][a-z]+)\b", query)
-        entities = [e for e in all_matches if e in self._enhanced_index.entities]
+        entities = [e for e in all_matches if e in active_index.entities]
         if len(entities) < 2:
             return FastPathResult(hit=False)
 
@@ -244,7 +291,7 @@ class FastPathRetriever:
 
         # Find relations between these entities
         matching_relations: List[RelationTriple] = []
-        for relation in self._enhanced_index.relations:
+        for relation in active_index.relations:
             if (relation.subject == entity1 and relation.object == entity2) or (
                 relation.subject == entity2 and relation.object == entity1
             ):
@@ -282,21 +329,26 @@ class FastPathRetriever:
 
         return FastPathResult(hit=False)
 
-    def _extract_target_entity(self, query: str) -> Optional[str]:
+    def _extract_target_entity(
+        self,
+        query: str,
+        index: Optional[EnhancedMemoryIndex] = None,
+    ) -> Optional[str]:
         """
         Extract the target entity name from the query.
 
         Uses capitalized word patterns to identify entity names.
         Returns the first entity name found that exists in the index.
         """
-        if not self._enhanced_index:
+        active_index = index if index is not None else self._enhanced_index
+        if not active_index:
             return None
 
         # Find all capitalized words (potential entity names)
         matches = re.findall(r"\b([A-Z][a-z]+)\b", query)
         for entity_name in matches:
             # Return first entity that exists in index
-            if entity_name in self._enhanced_index.entities:
+            if entity_name in active_index.entities:
                 return entity_name
         return None
 

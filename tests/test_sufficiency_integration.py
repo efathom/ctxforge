@@ -217,10 +217,9 @@ class TestMemoryServiceSufficiencyIntegration:
             max_limit=12,
         )
 
-        # With initial=3, max=12: iter1=3, iter2=6 (then 12 >= max_limit breaks)
-        # Always returns MORE, so hits max iterations (3)
-        assert len(memories) == 6  # 3 -> 6, then max hit
-        assert stats.total_iterations == 2
+        # With initial=3, max=12: iter1=3, iter2=6, iter3=12 (capped by 10 available memories)
+        assert len(memories) == 10
+        assert stats.total_iterations == 3
 
 
 # =============================================================================

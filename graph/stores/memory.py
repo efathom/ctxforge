@@ -372,6 +372,11 @@ class InMemoryGraphStore(IGraphStore):
                     continue
                 if want_edge_types and edge.edge_type.lower() not in want_edge_types:
                     continue
+                valid_at = edge.valid_at
+                if valid_at is not None and valid_at.tzinfo is None:
+                    valid_at = valid_at.replace(tzinfo=timezone.utc)
+                if filters.valid_only and valid_at is not None and valid_at > as_of:
+                    continue
                 invalid_at = edge.invalid_at
                 if invalid_at is not None and invalid_at.tzinfo is None:
                     invalid_at = invalid_at.replace(tzinfo=timezone.utc)

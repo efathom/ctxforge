@@ -52,7 +52,7 @@ class HumanApprovalMiddleware(BaseMiddleware):
             expiry_hours: How long approval requests remain valid
             enabled: Whether this middleware is active
         """
-        super().__init__(enabled=enabled)
+        super().__init__(enabled=enabled, fail_closed=stop_on_pending)
         self._store = approval_store
         self._types = knowledge_types_requiring_approval or [
             "expertise_item",

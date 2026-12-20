@@ -449,7 +449,11 @@ class EmbeddingIntentClassifier(BaseIntentClassifier):
         logger.info("Initializing intent embeddings...")
 
         for intent, exemplars in self.INTENT_EXEMPLARS.items():
-            embeddings = await self._embedder.embed_batch(exemplars)
+            if hasattr(self._embedder, "embed_batch"):
+                embeddings = await self._embedder.embed_batch(exemplars)
+            else:
+                resp = await self._embedder.embed(exemplars)
+                embeddings = resp.embeddings if hasattr(resp, "embeddings") else resp
             self._intent_embeddings[intent] = embeddings
 
         self._initialized = True
@@ -466,8 +470,15 @@ class EmbeddingIntentClassifier(BaseIntentClassifier):
                 method="embedding_uninitialized",
             )
 
-        # Get query embedding
-        query_embedding = await self._embedder.embed(user_input)
+        # Get query embedding (supports both IEmbeddingProvider and legacy mocks)
+        if hasattr(self._embedder, "embed_single"):
+            query_embedding = await self._embedder.embed_single(user_input)
+        else:
+            raw_emb = await self._embedder.embed(user_input)
+            if hasattr(raw_emb, "embeddings"):
+                query_embedding = raw_emb.embeddings[0] if raw_emb.embeddings else []
+            else:
+                query_embedding = raw_emb
 
         # Compare against each intent's exemplars
         intent_scores: Dict[str, float] = {}
@@ -602,8 +613,19 @@ Your response (JSON only):'''
             # Build prompt
             prompt = self.CLASSIFICATION_PROMPT.format(query=user_input)
 
-            # Get LLM response
-            response = await self._llm.complete(prompt)
+            # Get LLM response (supports both ILLMProvider.generate and legacy complete)
+            if hasattr(self._llm, "generate"):
+                raw_resp = await self._llm.generate(
+                    prompt=prompt,
+                    temperature=self._temperature,
+                )
+                response = (
+                    raw_resp.content
+                    if hasattr(raw_resp, "content")
+                    else str(raw_resp)
+                )
+            else:
+                response = await self._llm.complete(prompt)
 
             # Parse JSON response
             result = self._parse_response(response)

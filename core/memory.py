@@ -67,8 +67,12 @@ class MemoryItem(BaseModel):
     type: MemoryType
     source: MemorySource = MemorySource.AGENT_INFERENCE
     confidence_score: float = Field(default=1.0, ge=0.0, le=1.0)
-    created_at: datetime.datetime = Field(default_factory=datetime.datetime.now)
-    updated_at: datetime.datetime = Field(default_factory=datetime.datetime.now)
+    created_at: datetime.datetime = Field(
+        default_factory=lambda: datetime.datetime.now(datetime.timezone.utc)
+    )
+    updated_at: datetime.datetime = Field(
+        default_factory=lambda: datetime.datetime.now(datetime.timezone.utc)
+    )
     accessed_at: Optional[datetime.datetime] = None
     access_count: int = 0
     embedding: Optional[List[float]] = None
@@ -122,32 +126,32 @@ class MemoryItem(BaseModel):
 
     def record_access(self) -> None:
         """Record that this memory was accessed."""
-        self.accessed_at = datetime.datetime.now()
+        self.accessed_at = datetime.datetime.now(datetime.timezone.utc)
         self.access_count += 1
     
     def update_content(self, new_content: str, source: Optional[MemorySource] = None) -> None:
         """Update the memory content."""
         self.content = new_content.strip()
-        self.updated_at = datetime.datetime.now()
+        self.updated_at = datetime.datetime.now(datetime.timezone.utc)
         if source:
             self.source = source
     
     def update_confidence(self, new_score: float) -> None:
         """Update the confidence score."""
         self.confidence_score = max(0.0, min(1.0, new_score))
-        self.updated_at = datetime.datetime.now()
+        self.updated_at = datetime.datetime.now(datetime.timezone.utc)
     
     def add_tag(self, tag: str) -> None:
         """Add a tag to the memory."""
         if tag not in self.tags:
             self.tags.append(tag)
-            self.updated_at = datetime.datetime.now()
+            self.updated_at = datetime.datetime.now(datetime.timezone.utc)
     
     def remove_tag(self, tag: str) -> bool:
         """Remove a tag from the memory. Returns True if tag existed."""
         if tag in self.tags:
             self.tags.remove(tag)
-            self.updated_at = datetime.datetime.now()
+            self.updated_at = datetime.datetime.now(datetime.timezone.utc)
             return True
         return False
     
@@ -155,23 +159,25 @@ class MemoryItem(BaseModel):
         """Add a related memory reference."""
         if memory_id not in self.related_memory_ids:
             self.related_memory_ids.append(memory_id)
-            self.updated_at = datetime.datetime.now()
+            self.updated_at = datetime.datetime.now(datetime.timezone.utc)
     
     def is_expired(self) -> bool:
-        """Check if the memory has expired."""
+        """Check if the memory has expired (handles both naive and aware expires_at)."""
         if self.expires_at is None:
             return False
+        if self.expires_at.tzinfo is not None:
+            return datetime.datetime.now(datetime.timezone.utc) > self.expires_at
         return datetime.datetime.now() > self.expires_at
     
     def deactivate(self) -> None:
         """Deactivate the memory (soft delete)."""
         self.is_active = False
-        self.updated_at = datetime.datetime.now()
+        self.updated_at = datetime.datetime.now(datetime.timezone.utc)
     
     def activate(self) -> None:
         """Reactivate the memory."""
         self.is_active = True
-        self.updated_at = datetime.datetime.now()
+        self.updated_at = datetime.datetime.now(datetime.timezone.utc)
     
     @property
     def display_content(self) -> str:

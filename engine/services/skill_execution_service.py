@@ -11,6 +11,7 @@ import io
 import json
 import logging
 import os
+import signal
 import sys
 import tempfile
 import threading
@@ -128,6 +129,8 @@ class ExecutableRuntimeConfig:
     # Execution boundary: "subprocess" (isolated process + resource limits) or
     # "inprocess" (worker thread; required for the call_tool bridge).
     isolation: str = "subprocess"
+    # If False, refuse to downgrade subprocess isolation to in-process exec when tool_fn is set.
+    allow_inprocess_tool_bridge: bool = True
     # Resource limits for subprocess isolation (0 = unlimited).
     cpu_time_limit_sec: int = 0
     memory_limit_mb: int = 0
@@ -182,6 +185,12 @@ class SkillExecutionService:
         Returns:
             Execution result with stdout, return value, and tool calls.
         """
+        if not self._config.enabled:
+            return SkillExecutionResult(
+                skill_name=name,
+                status="rejected",
+                detail="Executable skill runtime is disabled.",
+            )
         async with self._semaphore:
             return await self._execute_impl(
                 name, args or {}, user_id, project_id, script_name,
@@ -272,6 +281,21 @@ class SkillExecutionService:
         # 6. Execute in an isolated subprocess (default) or a worker thread.
         start = time.time()
         use_subprocess = self._config.isolation == "subprocess" and bridge is None
+        if self._config.isolation == "subprocess" and bridge is not None:
+            if not self._config.allow_inprocess_tool_bridge:
+                return SkillExecutionResult(
+                    skill_name=name,
+                    status="rejected",
+                    detail=(
+                        "Refusing to downgrade subprocess isolation to in-process "
+                        "execution for tool_fn (set allow_inprocess_tool_bridge=True "
+                        "or isolation='inprocess' to allow)."
+                    ),
+                )
+            logger.warning(
+                "Skill '%s': running in-process thread because tool_fn bridge is attached",
+                name,
+            )
         if use_subprocess:
             result = await self._run_subprocess(source, args, name, script_name)
         else:
@@ -389,7 +413,19 @@ class SkillExecutionService:
             (tmp / "args.json").write_text(json.dumps(args))
             (tmp / "__skill__.py").write_text(source)
 
-            env = dict(os.environ)
+            env_allowlist = (
+                "PATH",
+                "LANG",
+                "LC_ALL",
+                "LC_CTYPE",
+                "TERM",
+                "TMPDIR",
+                "TEMP",
+                "TMP",
+                "SYSTEMROOT",
+                "PATHEXT",
+            )
+            env = {k: v for k, v in os.environ.items() if k in env_allowlist}
             env["CTXFORGE_CPU_LIMIT"] = str(int(self._config.cpu_time_limit_sec))
             env["CTXFORGE_MEM_LIMIT"] = str(int(self._config.memory_limit_mb))
 
@@ -410,7 +446,10 @@ class SkillExecutionService:
                 )
             except asyncio.TimeoutError:
                 try:
-                    proc.kill()
+                    if hasattr(os, "killpg") and proc.pid is not None:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    else:
+                        proc.kill()
                     await proc.communicate()
                 except Exception:
                     pass

@@ -151,7 +151,12 @@ class CommunityBuilder:
                 )
 
         communities = await asyncio.gather(*[build_one(m) for m in clusters], return_exceptions=True)
-        comms: List[GraphCommunity] = [c for c in communities if isinstance(c, GraphCommunity)]
+        paired: List[Tuple[GraphCommunity, List[str]]] = [
+            (c, member_ids)
+            for c, member_ids in zip(communities, clusters, strict=True)
+            if isinstance(c, GraphCommunity)
+        ]
+        comms: List[GraphCommunity] = [c for c, _ in paired]
 
         # 3) Embed name + summary (best-effort; uses batch embedding).
         if self._embed is not None and comms:
@@ -171,7 +176,7 @@ class CommunityBuilder:
                 pass
 
         memberships: List[tuple[str, str]] = []
-        for c, member_ids in zip(comms, clusters, strict=False):
+        for c, member_ids in paired:
             for nid in member_ids:
                 memberships.append((c.community_id, nid))
         return comms, memberships

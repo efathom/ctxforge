@@ -241,26 +241,18 @@ def extract_json_from_text(text: str) -> str | None:
         
         return text  # Return as-is if balanced
     
-    # Try to find array in text
-    array_match = re.search(r'\[[\s\S]*?\]', text)
-    if array_match:
-        candidate = array_match.group(0)
+    # Scan for the first valid JSON object or array using JSONDecoder.raw_decode
+    # (properly handles arbitrary nesting and strings containing brackets/braces).
+    decoder = json.JSONDecoder()
+    for i, char in enumerate(text):
+        if char not in "[{":
+            continue
         try:
-            json.loads(candidate)
-            return candidate
+            _, end_idx = decoder.raw_decode(text, i)
+            return text[i:end_idx]
         except json.JSONDecodeError:
-            pass
-    
-    # Try to find object in text
-    obj_match = re.search(r'\{[\s\S]*?\}', text)
-    if obj_match:
-        candidate = obj_match.group(0)
-        try:
-            json.loads(candidate)
-            return candidate
-        except json.JSONDecodeError:
-            pass
-    
+            continue
+
     return None
 
 

@@ -11,7 +11,11 @@ from ctxforge.core.exceptions import ConcurrencyError, StorageError
 from ctxforge.core.session import Session
 from ctxforge.engine.registry import registry
 from ctxforge.protocols.storage import ISessionStore
-from ctxforge.storage.connection import PostgresConfig, PostgresConnectionManager
+from ctxforge.storage.connection import (
+    PostgresConfig,
+    PostgresConnectionManager,
+    validate_sql_identifier,
+)
 
 # SQL statements for table creation
 CREATE_SESSIONS_TABLE = """
@@ -19,7 +23,7 @@ CREATE TABLE IF NOT EXISTS {table_name} (
     session_id VARCHAR(255) PRIMARY KEY,
     user_id VARCHAR(255) NOT NULL,
     version INTEGER NOT NULL DEFAULT 1,
-    state VARCHAR(50) NOT NULL DEFAULT 'active',
+    state TEXT NOT NULL DEFAULT 'active',
     data JSONB NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -55,6 +59,7 @@ class PostgresSessionStore(ISessionStore):
             connection_manager: Optional pre-existing connection manager
         """
         self.config = config or PostgresConfig()
+        validate_sql_identifier(self.config.sessions_table, "sessions_table")
         self._manager = connection_manager or PostgresConnectionManager(self.config)
         self._owns_connection = connection_manager is None
         self._initialized = False
@@ -134,10 +139,11 @@ class PostgresSessionStore(ISessionStore):
                 actual_version=current_version,
             )
         
-        # Increment version
-        session.increment_version()
+        # Prepare incremented copy without mutating caller's session before persistence succeeds
+        candidate = session.model_copy(deep=True)
+        candidate.increment_version()
         
-        # Upsert the session
+        # Upsert the session with optimistic version guard
         upsert_query = f"""
             INSERT INTO {self.config.sessions_table}
             (session_id, user_id, version, state, data, created_at, updated_at)
@@ -152,18 +158,29 @@ class PostgresSessionStore(ISessionStore):
         """
         
         try:
-            await self._manager.execute(
+            status = await self._manager.execute(
                 upsert_query,
-                session.session_id,
-                session.user_id,
-                session.version,
-                json.dumps(session.state.model_dump()),
-                json.dumps(self._serialize_session(session)),
-                session.created_at,
-                session.updated_at,
+                candidate.session_id,
+                candidate.user_id,
+                candidate.version,
+                json.dumps(candidate.state.model_dump()),
+                json.dumps(self._serialize_session(candidate)),
+                candidate.created_at,
+                candidate.updated_at,
             )
         except Exception as e:
             raise StorageError(f"Failed to save session: {e}") from e
+
+        if isinstance(status, str) and status.endswith(" 0"):
+            raise ConcurrencyError(
+                "Session was modified by another process during save",
+                session_id=session.session_id,
+                expected_version=session.version,
+                actual_version=candidate.version,
+            )
+
+        session.version = candidate.version
+        session.updated_at = candidate.updated_at
     
     async def delete(self, session_id: str) -> bool:
         """Delete a session."""

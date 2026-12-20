@@ -5,10 +5,13 @@ Extracts text from office documents (PDF, DOCX, PPTX) and generates skills
 via LLM synthesis. Optional dependencies (PyPDF2, python-docx, python-pptx)
 are imported at extraction time with clear error messages.
 """
+import asyncio
 import json
 import logging
 import os
 import re
+import zipfile
+from pathlib import Path
 from typing import Optional
 
 from ctxforge.core.skill import Skill, SkillContent, SkillScope
@@ -43,10 +46,50 @@ class DocumentSkillCreator:
         llm_provider: ILLMProvider,
         max_chars: int = 50_000,
         model: Optional[str] = None,
+        allowed_base_dir: Optional[str] = None,
+        max_file_bytes: int = 50 * 1024 * 1024,
+        max_uncompressed_zip_bytes: int = 100 * 1024 * 1024,
     ):
         self._llm = llm_provider
         self._max_chars = max_chars
         self._model = model
+        self._allowed_base_dir = allowed_base_dir
+        self._max_file_bytes = max_file_bytes
+        self._max_uncompressed_zip_bytes = max_uncompressed_zip_bytes
+
+    def _validate_file_path(self, file_path: str) -> str:
+        """Validate path containment (if configured) and file size limits."""
+        resolved = Path(file_path).resolve()
+        if self._allowed_base_dir is not None:
+            base_resolved = Path(self._allowed_base_dir).resolve()
+            if not resolved.is_relative_to(base_resolved):
+                raise ValueError(
+                    f"File path {file_path!r} is outside allowed_base_dir"
+                )
+        if not resolved.exists() or not resolved.is_file():
+            raise FileNotFoundError(f"File not found: {file_path}")
+        file_size = resolved.stat().st_size
+        if self._max_file_bytes > 0 and file_size > self._max_file_bytes:
+            raise ValueError(
+                f"File size ({file_size} bytes) exceeds limit ({self._max_file_bytes} bytes)"
+            )
+        return str(resolved)
+
+    def _validate_zip_bomb(self, file_path: str) -> None:
+        """Guard Office Open XML archives (.docx/.pptx) against decompression bombs."""
+        if self._max_uncompressed_zip_bytes <= 0:
+            return
+        if not zipfile.is_zipfile(file_path):
+            return
+        total_uncompressed = 0
+        with zipfile.ZipFile(file_path, "r") as zf:
+            for info in zf.infolist():
+                total_uncompressed += info.file_size
+                if total_uncompressed > self._max_uncompressed_zip_bytes:
+                    raise ValueError(
+                        f"Archive uncompressed size exceeds limit "
+                        f"({self._max_uncompressed_zip_bytes} bytes)"
+                    )
 
     async def create_from_file(
         self,
@@ -64,20 +107,22 @@ class DocumentSkillCreator:
 
         Raises:
             FileNotFoundError: If the file does not exist.
-            ValueError: If the file type is not supported.
+            ValueError: If the file type is not supported or fails safety checks.
             ImportError: If the required extraction library is not installed.
         """
-        if not os.path.exists(file_path):
-            raise FileNotFoundError(f"File not found: {file_path}")
+        safe_path = self._validate_file_path(file_path)
 
-        ext = os.path.splitext(file_path)[1].lower()
+        ext = os.path.splitext(safe_path)[1].lower()
         if ext not in _SUPPORTED_EXTENSIONS:
             raise ValueError(
                 f"Unsupported file type: {ext}. "
                 f"Supported: {sorted(_SUPPORTED_EXTENSIONS)}"
             )
 
-        document_text = self._extract_text(file_path)
+        if ext in {".docx", ".pptx"}:
+            self._validate_zip_bomb(safe_path)
+
+        document_text = await asyncio.to_thread(self._extract_text, safe_path)
         if not document_text.strip():
             logger.warning("No text content extracted from %s", file_path)
             return None

@@ -6,6 +6,7 @@ Inspired by ACE's evaluate_test_set function.
 """
 
 import asyncio
+import inspect
 import logging
 from datetime import datetime, timezone
 from typing import Any, List
@@ -65,6 +66,33 @@ class ExpertiseEvaluator:
         self._retriever = expertise_retriever
         self._top_k = top_k
     
+    async def _retrieve_items(self, query: str, expertise_id: str) -> List[Any]:
+        """Retrieve expertise items supporting both IExpertiseRetriever (`limit`) and legacy (`top_k`)."""
+        sig = inspect.signature(self._retriever.retrieve)
+        if "limit" in sig.parameters:
+            return await self._retriever.retrieve(
+                query=query,
+                expertise_id=expertise_id,
+                limit=self._top_k,
+            )
+        return await self._retriever.retrieve(
+            query=query,
+            expertise_id=expertise_id,
+            top_k=self._top_k,
+        )
+
+    async def _generate_text(self, prompt: str) -> str:
+        """Invoke LLM supporting both ILLMProvider.generate(prompt: str) -> LLMResponse and legacy mocks."""
+        sig = inspect.signature(self._llm.generate)
+        params = list(sig.parameters.values())
+        if params and params[0].name == "messages":
+            response = await self._llm.generate([{"role": "user", "content": prompt}])
+        else:
+            response = await self._llm.generate(prompt)
+        if hasattr(response, "content"):
+            return str(response.content or "")
+        return str(response or "")
+
     async def evaluate(
         self,
         expertise: Expertise,
@@ -101,22 +129,19 @@ class ExpertiseEvaluator:
             async with semaphore:
                 try:
                     # 1. Retrieve relevant expertise items
-                    items = await self._retriever.retrieve(
+                    items = await self._retrieve_items(
                         query=sample.question,
                         expertise_id=expertise.expertise_id,
-                        top_k=self._top_k,
                     )
                     
                     # 2. Build prompt with expertise
                     prompt = self._build_prompt(sample, items)
                     
                     # 3. Generate answer
-                    response = await self._llm.generate([
-                        {"role": "user", "content": prompt}
-                    ])
+                    response_text = await self._generate_text(prompt)
                     
                     # 4. Extract and check answer
-                    predicted = self._processor.extract_answer(response)
+                    predicted = self._processor.extract_answer(response_text)
                     is_correct = self._processor.answer_is_correct(predicted, sample.target)
                     
                     if not is_correct:
@@ -172,20 +197,17 @@ class ExpertiseEvaluator:
             Tuple of (is_correct, predicted_answer, items_used)
         """
         # Retrieve items
-        items = await self._retriever.retrieve(
+        items = await self._retrieve_items(
             query=sample.question,
             expertise_id=expertise.expertise_id,
-            top_k=self._top_k,
         )
         
         # Generate answer
         prompt = self._build_prompt(sample, items)
-        response = await self._llm.generate([
-            {"role": "user", "content": prompt}
-        ])
+        response_text = await self._generate_text(prompt)
         
         # Extract and check
-        predicted = self._processor.extract_answer(response)
+        predicted = self._processor.extract_answer(response_text)
         is_correct = self._processor.answer_is_correct(predicted, sample.target)
         
         return is_correct, predicted, items

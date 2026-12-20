@@ -265,6 +265,27 @@ class FileBasedSemanticModelStore(SemanticModelStore):
         self._auto_reload = auto_reload
         self._cache: Dict[str, SemanticModel] = {}
     
+    def _resolve_model_path(self, model_id: str, ext: str) -> str:
+        """Resolve a model file path safely confined within ``self._models_dir``."""
+        from pathlib import Path
+
+        if (
+            not isinstance(model_id, str)
+            or not model_id
+            or "\x00" in model_id
+            or "/" in model_id
+            or "\\" in model_id
+            or model_id in {".", ".."}
+            or ".." in model_id
+        ):
+            raise ValueError(f"Invalid model_id: {model_id!r}")
+
+        base_dir = Path(self._models_dir).resolve()
+        candidate = (base_dir / f"{model_id}{ext}").resolve()
+        if not candidate.is_relative_to(base_dir) or candidate == base_dir:
+            raise ValueError(f"model_id escapes models directory: {model_id!r}")
+        return str(candidate)
+
     async def load(self, model_id: str) -> Optional[SemanticModel]:
         """Load a model from file."""
         import json
@@ -274,10 +295,10 @@ class FileBasedSemanticModelStore(SemanticModelStore):
         if not self._auto_reload and model_id in self._cache:
             return self._cache[model_id]
         
-        # Try YAML first, then JSON
-        yaml_path = os.path.join(self._models_dir, f"{model_id}.yaml")
-        yml_path = os.path.join(self._models_dir, f"{model_id}.yml")
-        json_path = os.path.join(self._models_dir, f"{model_id}.json")
+        # Try YAML first, then JSON (confined to models_dir)
+        yaml_path = self._resolve_model_path(model_id, ".yaml")
+        yml_path = self._resolve_model_path(model_id, ".yml")
+        json_path = self._resolve_model_path(model_id, ".json")
         
         data = None
         for path in [yaml_path, yml_path, json_path]:
@@ -349,8 +370,8 @@ class FileBasedSemanticModelStore(SemanticModelStore):
         import json
         import os
         
+        path = self._resolve_model_path(model_id, ".json")
         os.makedirs(self._models_dir, exist_ok=True)
-        path = os.path.join(self._models_dir, f"{model_id}.json")
         
         data = {
             "name": model.name,
@@ -404,16 +425,18 @@ class FileBasedSemanticModelStore(SemanticModelStore):
         return sorted(models)
     
     async def delete(self, model_id: str) -> bool:
-        """Delete a model file."""
+        """Delete all model files matching model_id."""
         import os
         
+        deleted = False
         for ext in ['.yaml', '.yml', '.json']:
-            path = os.path.join(self._models_dir, f"{model_id}{ext}")
+            path = self._resolve_model_path(model_id, ext)
             if os.path.exists(path):
                 os.remove(path)
-                self._cache.pop(model_id, None)
-                return True
-        return False
+                deleted = True
+        if deleted:
+            self._cache.pop(model_id, None)
+        return deleted
     
     def clear_cache(self) -> None:
         """Clear the in-memory cache."""

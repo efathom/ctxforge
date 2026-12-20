@@ -339,15 +339,28 @@ Respond with ONLY a JSON object:
         prompt = self.CLASSIFICATION_PROMPT.format(content=content[:2000])
         
         try:
-            response = await self._llm.complete(
-                prompt=prompt,
-                model=self._model,
-                temperature=0.0,
-                max_tokens=100,
+            if hasattr(self._llm, "generate"):
+                response = await self._llm.generate(
+                    prompt=prompt,
+                    model=self._model,
+                    temperature=0.0,
+                    max_tokens=100,
+                )
+            else:
+                response = await self._llm.complete(
+                    prompt=prompt,
+                    model=self._model,
+                    temperature=0.0,
+                    max_tokens=100,
+                )
+
+            raw_text = (
+                response.content
+                if hasattr(response, "content")
+                else getattr(response, "text", str(response))
             )
-            
             # Parse JSON response
-            result = json.loads(response.text.strip())
+            result = json.loads((raw_text or "").strip())
             type_str = result.get("type", "INSIGHT").upper()
             confidence = float(result.get("confidence", 0.7))
             

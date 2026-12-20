@@ -51,6 +51,7 @@ class LocalEmbeddingProvider(IEmbeddingProvider):
         self._max_length = cfg.get("max_length")
         self._dimension = int(cfg.get("dimension") or 0)
         self._model = None
+        self._model_lock: Optional[asyncio.Lock] = None
 
     @staticmethod
     def _coerce_config(config: Any) -> dict:
@@ -96,10 +97,21 @@ class LocalEmbeddingProvider(IEmbeddingProvider):
         return self.embedding_dimension
 
     async def _get_model(self):
-        if self._model is None:
-            loop = asyncio.get_running_loop()
-            self._model = await loop.run_in_executor(None, self._load_model)
-            self._dimension = int(self._model.get_sentence_embedding_dimension())
+        if self._model is not None:
+            return self._model
+        if self._model_lock is None:
+            self._model_lock = asyncio.Lock()
+        async with self._model_lock:
+            if self._model is None:
+                loop = asyncio.get_running_loop()
+                model = await loop.run_in_executor(None, self._load_model)
+                if self._max_length:
+                    try:
+                        model.max_seq_length = int(self._max_length)
+                    except Exception:
+                        pass
+                self._model = model
+                self._dimension = int(self._model.get_sentence_embedding_dimension())
         return self._model
 
     def _load_model(self):
@@ -135,8 +147,6 @@ class LocalEmbeddingProvider(IEmbeddingProvider):
             "normalize_embeddings": self._normalize,
             "show_progress_bar": False,
         }
-        if self._max_length:
-            encode_kwargs["max_length"] = self._max_length
         encode_kwargs.update(kwargs)
 
         vectors = await loop.run_in_executor(
@@ -144,7 +154,10 @@ class LocalEmbeddingProvider(IEmbeddingProvider):
         )
 
         return EmbeddingResponse(
-            embeddings=[list(v) for v in vectors],
+            embeddings=[
+                v.tolist() if hasattr(v, "tolist") else [float(x) for x in v]
+                for v in vectors
+            ],
             model=model or self.default_model,
             total_tokens=sum(len(t.split()) for t in texts),
             latency_ms=(time.time() - start) * 1000,

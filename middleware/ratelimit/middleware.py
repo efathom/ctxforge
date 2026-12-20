@@ -50,7 +50,7 @@ class RateLimitMiddleware(BaseMiddleware):
             tokens_per_request: Tokens to consume per request
             enabled: Whether middleware is enabled
         """
-        super().__init__(enabled)
+        super().__init__(enabled, fail_closed=stop_on_limit)
         
         self._limiter = limiter or TokenBucketLimiter(rate=10.0, capacity=100)
         self._key_func = key_func or self._default_key_func
@@ -94,9 +94,14 @@ class RateLimitMiddleware(BaseMiddleware):
             context.set_metadata("rate_limit_retry_after", result.retry_after)
             
             if self._stop_on_limit:
+                retry_str = (
+                    f"{result.retry_after:.1f}s"
+                    if result.retry_after is not None
+                    else "later"
+                )
                 raise StopChainException(
                     self.name,
-                    f"Rate limit exceeded. Retry after {result.retry_after:.1f}s",
+                    f"Rate limit exceeded. Retry after {retry_str}",
                 )
         
         return await next(context)

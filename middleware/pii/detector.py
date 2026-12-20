@@ -45,22 +45,22 @@ class PIIMatch:
     confidence: float = 1.0
     
     def __repr__(self) -> str:
-        return f"PIIMatch({self.pii_type.value}: '{self.value[:20]}...' @ {self.start}-{self.end})"
+        return f"PIIMatch({self.pii_type.value}: <len={len(self.value)}> @ {self.start}-{self.end})"
 
 
 # Default patterns for PII detection
 DEFAULT_PATTERNS: Dict[PIIType, List[Pattern]] = {
     PIIType.EMAIL: [
-        re.compile(r'\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}\b', re.IGNORECASE),
+        re.compile(r'\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b', re.IGNORECASE),
     ],
     PIIType.PHONE: [
         # US phone formats with parentheses
-        re.compile(r'\(\d{3}\)\s*\d{3}[-.\s]?\d{4}'),
+        re.compile(r'\(\d{3}\)\s*\d{3}[-.\s]?\d{4}\b'),
         # US phone formats without parentheses
         re.compile(r'\b\d{3}[-.\s]\d{3}[-.\s]\d{4}\b'),
-        re.compile(r'\b\+1[-.\s]?\d{3}[-.\s]?\d{3}[-.\s]?\d{4}\b'),
+        re.compile(r'(?<!\w)\+1[-.\s]?\d{3}[-.\s]?\d{3}[-.\s]?\d{4}\b'),
         # International format
-        re.compile(r'\b\+\d{1,3}[-.\s]?\d{1,4}[-.\s]?\d{1,4}[-.\s]?\d{1,9}\b'),
+        re.compile(r'(?<!\w)\+\d{1,3}[-.\s]?\d{1,4}[-.\s]?\d{1,4}[-.\s]?\d{1,9}\b'),
     ],
     PIIType.SSN: [
         re.compile(r'\b\d{3}[-\s]?\d{2}[-\s]?\d{4}\b'),
@@ -113,8 +113,12 @@ class PIIDetector:
             patterns: Custom patterns (uses defaults if not provided)
             enabled_types: Types to detect (all by default)
         """
-        self._patterns = patterns or dict(DEFAULT_PATTERNS)
-        self._enabled_types = enabled_types or set(PIIType)
+        self._patterns = (
+            {k: list(v) for k, v in patterns.items()}
+            if patterns is not None
+            else {k: list(v) for k, v in DEFAULT_PATTERNS.items()}
+        )
+        self._enabled_types = set(enabled_types) if enabled_types is not None else set(PIIType)
     
     def detect(self, text: str) -> List[PIIMatch]:
         """
@@ -137,15 +141,18 @@ class PIIDetector:
             
             for pattern in patterns:
                 for match in pattern.finditer(text):
-                    # Get the matched value (use group 1 if it exists, else group 0)
+                    # Get the matched value (use first non-None capturing group if any, else group 0)
+                    value = match.group(0)
+                    start = match.start()
+                    end = match.end()
                     if match.lastindex:
-                        value = match.group(1)
-                        start = match.start(1)
-                        end = match.end(1)
-                    else:
-                        value = match.group(0)
-                        start = match.start()
-                        end = match.end()
+                        for grp_idx in range(1, match.lastindex + 1):
+                            grp_val = match.group(grp_idx)
+                            if grp_val is not None:
+                                value = grp_val
+                                start = match.start(grp_idx)
+                                end = match.end(grp_idx)
+                                break
                     
                     pii_match = PIIMatch(
                         pii_type=pii_type,

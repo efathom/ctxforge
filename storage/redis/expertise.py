@@ -44,8 +44,8 @@ class RedisExpertiseStore(IExpertiseStore):
         await store.save(expertise)
     """
     
-    # Key prefixes
-    EXPERTISE_PREFIX = "expertise:"
+    # Key prefixes (disjoint namespaces to prevent ID-to-index key collisions)
+    EXPERTISE_PREFIX = "expertise:data:"
     ITEM_PREFIX = "expertise:item:"
     USAGE_PREFIX = "expertise:usage:"
     INDEX_PREFIX = "expertise:index:"

@@ -135,6 +135,10 @@ class MemoryUpdateService:
         - UPDATE does not allow cross-scope moves
         - global writes can be disallowed by config
         """
+        allowed_write_scopes = {user_id}
+        if allow_global_writes and global_scope_id:
+            allowed_write_scopes.add(global_scope_id)
+
         for op in operations:
             if op.op == MemoryOperationType.NONE:
                 continue
@@ -148,6 +152,8 @@ class MemoryUpdateService:
                 target_scope_id = op.target_scope_id or user_id
                 if target_scope_id == global_scope_id and not allow_global_writes:
                     target_scope_id = user_id
+                if target_scope_id not in allowed_write_scopes:
+                    continue
 
                 base.user_id = target_scope_id
                 if op.content:
@@ -172,6 +178,8 @@ class MemoryUpdateService:
                 if target is None:
                     continue
 
+                if target.user_id not in allowed_write_scopes:
+                    continue
                 target_scope_id = op.target_scope_id or target.user_id
                 if target_scope_id == global_scope_id and not allow_global_writes:
                     continue
@@ -200,6 +208,8 @@ class MemoryUpdateService:
                 if target is None:
                     continue
 
+                if target.user_id not in allowed_write_scopes:
+                    continue
                 target_scope_id = op.target_scope_id or target.user_id
                 if target_scope_id == global_scope_id and not allow_global_writes:
                     continue
@@ -210,7 +220,7 @@ class MemoryUpdateService:
                 ok = await self._store.update(target)
                 if ok and self._indexer is not None:
                     try:
-                        await self._indexer.index_item(target, scope_id=target.user_id)
+                        await self._indexer.remove_item(target.memory_id, scope_id=target.user_id)
                     except Exception:
                         pass
                 continue

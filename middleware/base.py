@@ -4,6 +4,7 @@ Base Middleware and Chain implementation.
 Provides abstract base class for middleware and the chain executor.
 """
 
+import logging
 import time
 from abc import ABC, abstractmethod
 from typing import List, Optional
@@ -15,6 +16,8 @@ from ctxforge.middleware.protocol import (
     NextFunction,
 )
 
+logger = logging.getLogger(__name__)
+
 
 class BaseMiddleware(IMiddleware, ABC):
     """
@@ -22,7 +25,7 @@ class BaseMiddleware(IMiddleware, ABC):
     
     Provides common functionality:
     - Enabled/disabled state
-    - Error handling
+    - Error handling (fail-open or fail-closed, without double-executing downstream)
     - Logging hooks
     
     Subclasses must implement:
@@ -30,14 +33,16 @@ class BaseMiddleware(IMiddleware, ABC):
     - _do_process method
     """
     
-    def __init__(self, enabled: bool = True):
+    def __init__(self, enabled: bool = True, fail_closed: bool = False):
         """
         Initialize the middleware.
         
         Args:
             enabled: Whether this middleware is active
+            fail_closed: If True, re-raise unexpected exceptions instead of continuing
         """
         self._enabled = enabled
+        self._fail_closed = fail_closed
     
     @property
     @abstractmethod
@@ -75,15 +80,30 @@ class BaseMiddleware(IMiddleware, ABC):
         if not self._enabled:
             # Skip this middleware
             return await next(context)
-        
+
+        next_called = False
+        next_result: Optional[MiddlewareContext] = None
+
+        async def tracked_next(ctx: MiddlewareContext) -> MiddlewareContext:
+            nonlocal next_called, next_result
+            next_called = True
+            next_result = await next(ctx)
+            return next_result
+
         try:
-            return await self._do_process(context, next)
+            return await self._do_process(context, tracked_next)
         except StopChainException:
             # Re-raise StopChainException - it's intentional
             raise
         except Exception as e:
-            # Record the error but don't stop the chain by default
+            # Record the error
             context.set_metadata(f"{self.name}_error", str(e))
+            logger.warning("Middleware %s failed: %s", self.name, e)
+            if self._fail_closed:
+                raise
+            # Never double-execute downstream chain if next() already ran
+            if next_called:
+                return next_result if next_result is not None else context
             return await next(context)
     
     @abstractmethod

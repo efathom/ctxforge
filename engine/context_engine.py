@@ -14,7 +14,7 @@ import inspect
 import logging
 import time
 import warnings
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional, Set, Tuple, Union
 
 from ctxforge.compaction.view import CompactionView, CondensationResult, ICondenser
 from ctxforge.config.base import EngineConfig
@@ -323,9 +323,9 @@ class CtxForge:
         # Entropy gate for pre-extraction filtering
         self._entropy_gate: Optional[EntropyGate] = entropy_gate
 
-        # Fast-path retriever for O(1) cache lookups
+        # Fast-path retriever for O(1) cache lookups (per-scope isolated)
         self._fast_path_retriever: Optional[FastPathRetriever] = fast_path_retriever
-        self._fast_path_index_loaded = False  # lazy-load flag
+        self._fast_path_loaded_scopes: Set[str] = set()
         # Keep a reference to graph_store for index persistence
         self._graph_store: Optional[IGraphStore] = graph_store
         self._graph_ontology: Optional[GraphOntology] = graph_ontology
@@ -366,19 +366,19 @@ class CtxForge:
     # =========================================================================
 
     async def _maybe_load_fast_path_index(self, scope_id: str) -> None:
-        """Lazy-load the enhanced memory index from the graph store on first call."""
-        if self._fast_path_index_loaded:
+        """Lazy-load the enhanced memory index from the graph store per scope."""
+        if scope_id in self._fast_path_loaded_scopes:
             return
-        self._fast_path_index_loaded = True
         if self._fast_path_retriever is None or self._graph_store is None:
             return
         try:
             index = await self._graph_store.load_enhanced_index(scope_id)
             if index is not None:
-                self._fast_path_retriever.set_enhanced_index(index)
+                self._fast_path_retriever.set_enhanced_index(index, scope_id=scope_id)
                 logger.debug("Fast-path enhanced index loaded for scope=%s", scope_id)
+            self._fast_path_loaded_scopes.add(scope_id)
         except Exception as exc:
-            logger.warning("Failed to load fast-path enhanced index: %s", exc)
+            logger.warning("Failed to load fast-path enhanced index for scope=%s: %s", scope_id, exc)
 
     # =========================================================================
     # CONTEXT PREPARATION (Before LLM call)
@@ -568,13 +568,15 @@ class CtxForge:
         mw_ctx.phase = "prepare_session_loaded"
         mw_ctx = await self._run_chain(self._prepare_chain, mw_ctx)
 
-        processed_input = mw_ctx.processed_input or user_input
+        processed_input = (
+            mw_ctx.processed_input if mw_ctx.processed_input is not None else user_input
+        )
 
         await self._maybe_load_fast_path_index(scope_id=user_id)
 
         fast_path_memories: List[MemoryItem] = []
         if self._fast_path_retriever is not None and include_memories:
-            result = self._fast_path_retriever.try_fast_path(processed_input)
+            result = self._fast_path_retriever.try_fast_path(processed_input, scope_id=user_id)
             if result.hit:
                 fast_path_memories = result.memories
                 logger.debug(
@@ -738,7 +740,9 @@ class CtxForge:
         mw_ctx.phase = "prepare_session_loaded"
         mw_ctx = await self._run_chain(self._prepare_chain, mw_ctx)
 
-        processed_input = mw_ctx.processed_input or user_input
+        processed_input = (
+            mw_ctx.processed_input if mw_ctx.processed_input is not None else user_input
+        )
 
         result: RetrievalControllerResult = await self._retrieval_controller_service.prepare_context(
             session=session,
@@ -1550,11 +1554,20 @@ class CtxForge:
         chain: Optional[MiddlewareChain],
         context: MiddlewareContext,
     ) -> MiddlewareContext:
-        """Run a middleware chain if configured."""
+        """Run a middleware chain if configured, propagating security/stop aborts."""
         if not chain:
             return context
         result = await chain.execute(context)
-        # Even if stopped/failed, we return the best-effort context for now.
+        if not result.success:
+            if result.stopped_by:
+                from ctxforge.middleware.base import StopChainException
+
+                raise StopChainException(
+                    result.stopped_by,
+                    result.error or "Stopped by middleware",
+                )
+            if result.error:
+                raise RuntimeError(f"Middleware chain failed: {result.error}")
         return result.context
     
     
@@ -1703,7 +1716,8 @@ class CtxForge:
 
                 await self._graph_store.save_enhanced_index(user_id, index)
 
-            self._fast_path_retriever.set_enhanced_index(index)
+            self._fast_path_retriever.set_enhanced_index(index, scope_id=user_id)
+            self._fast_path_loaded_scopes.add(user_id)
             logger.debug("Fast-path enhanced index rebuilt for user=%s", user_id)
         except Exception as exc:
             logger.warning("Failed to rebuild fast-path enhanced index: %s", exc)
@@ -1824,11 +1838,20 @@ class CtxForge:
             tags=tags or [],
         )
         
+        resolved_section = ExpertiseSection.STRATEGIES
+        if isinstance(section, ExpertiseSection):
+            resolved_section = section
+        elif isinstance(section, str) and section.strip():
+            try:
+                resolved_section = ExpertiseSection(section.strip().lower())
+            except ValueError:
+                resolved_section = ExpertiseSection.STRATEGIES
+
         return await self._validated_knowledge_service.save_validated_entry(
             entry=entry,
             expertise_id=expertise_id,
             user_id=user_id,
-            section=section,
+            section=resolved_section,
         )
     
     async def create_expertise_snapshot(
@@ -2205,11 +2228,20 @@ class CtxForge:
         Close the engine and clean up resources.
         """
         await self.wait_for_background_tasks(timeout=5.0)
+        # Cancel any background tasks still running after timeout before tearing down stores
+        pending = [t for t in list(self._background_tasks) if not t.done()]
+        if pending:
+            for t in pending:
+                t.cancel()
+            await asyncio.gather(*pending, return_exceptions=True)
+
         closed_ids: set[int] = set()
         if self._graph_service is not None:
             try:
                 await self._graph_service.close()
                 closed_ids.add(id(self._graph_service))
+                if self._graph_store is not None:
+                    closed_ids.add(id(self._graph_store))
             except Exception as e:
                 logger.warning(f"Graph service close failed: {e}")
         if self._vector_store is not None:
@@ -2229,6 +2261,7 @@ class CtxForge:
         for res in list(self._owned_resources):
             if id(res) in closed_ids:
                 continue
+            closed_ids.add(id(res))
             close_fn = getattr(res, "close", None)
             if callable(close_fn):
                 try:

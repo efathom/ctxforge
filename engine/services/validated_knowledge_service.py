@@ -225,7 +225,10 @@ class ValidatedKnowledgeService:
         # Index for retrieval
         if self._memory_indexer:
             try:
-                await self._memory_indexer.index(memory)
+                if hasattr(self._memory_indexer, "index_item"):
+                    await self._memory_indexer.index_item(memory, scope_id=memory.user_id)
+                else:
+                    await self._memory_indexer.index(memory)
             except Exception as e:
                 logger.warning(f"Failed to index memory: {e}")
         
