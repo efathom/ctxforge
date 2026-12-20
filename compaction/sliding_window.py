@@ -50,8 +50,9 @@ class SlidingWindowCondenser(BaseCondenser):
         events = list(view.events)
         original_count = len(events)
         original_tokens = self.estimate_tokens(events)
+        keep_n = max(0, config.keep_recent)
 
-        if original_count <= config.keep_recent:
+        if original_count <= keep_n and original_tokens <= config.token_threshold:
             return self._create_no_op_result(view)
 
         # Separate system events from others
@@ -60,13 +61,26 @@ class SlidingWindowCondenser(BaseCondenser):
         # Sort non-system events by timestamp (oldest first)
         other_events = self._sort_by_timestamp(other_events)
 
-        # Keep the most recent non-system events
-        if len(other_events) > config.keep_recent:
-            events_to_remove = other_events[:-config.keep_recent]
-            events_to_keep = other_events[-config.keep_recent:]
+        # Keep the most recent non-system events (handling keep_n == 0 safely)
+        if keep_n == 0:
+            events_to_remove = list(other_events)
+            events_to_keep = []
+        elif len(other_events) > keep_n:
+            events_to_remove = other_events[:-keep_n]
+            events_to_keep = other_events[-keep_n:]
         else:
             events_to_remove = []
-            events_to_keep = other_events
+            events_to_keep = list(other_events)
+
+        # If token budget is still exceeded, drop additional oldest non-system
+        # events so condense() makes progress when should_condense() triggered
+        # on token_threshold (avoiding a no-op infinite loop).
+        min_keep = 1 if keep_n > 0 else 0
+        while (
+            len(events_to_keep) > min_keep
+            and self.estimate_tokens(system_events + events_to_keep) > config.token_threshold
+        ):
+            events_to_remove.append(events_to_keep.pop(0))
 
         if not events_to_remove:
             return self._create_no_op_result(view)

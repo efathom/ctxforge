@@ -288,6 +288,7 @@ class MemoryIntegrationPipeline:
                 if change is not None:
                     ctx.stage_metadata["preference_change"] = True
                     ctx.stage_metadata["change_type"] = change.change_type
+                    ctx.stage_metadata["preference_change_obj"] = change
 
             # Merge via LLM
             new_text = ctx.summarized_content or ctx.candidate.content
@@ -325,28 +326,46 @@ class MemoryIntegrationPipeline:
             preference_changed = ctx.stage_metadata.get("preference_change", False)
 
             if ctx.operation == MemoryOperationType.UPDATE and ctx.similar_memory is not None:
-                # Update existing memory
                 old_memory = ctx.similar_memory
+                change = ctx.stage_metadata.get("preference_change_obj")
+
+                if (
+                    preference_changed
+                    and self._preference_evolution_service is not None
+                    and change is not None
+                ):
+                    # Preserve old_memory as superseded and persist a new memory
+                    # carrying the preference changelog and link to old_memory.
+                    new_mem = ctx.candidate.to_memory_item(ctx.user_id)
+                    new_mem.content = final_content
+                    if ctx.summarized_content:
+                        new_mem.restatement = ctx.summarized_content
+                    try:
+                        await self._preference_evolution_service.apply_preference_change(
+                            change=change,
+                            new_memory=new_mem,
+                            old_memory=old_memory,
+                        )
+                        await self._memory_store.add(new_mem)
+                    except Exception as e:
+                        logger.warning("Integration store (preference change) failed: %s", e)
+
+                    results.append(IntegrationResult(
+                        memory_item=new_mem,
+                        operation="update",
+                        was_actionable=True,
+                        similarity_score=ctx.similarity_score,
+                        preference_changed=True,
+                        stage_metadata=ctx.stage_metadata,
+                    ))
+                    continue
+
+                # Standard in-place update of existing memory
                 old_memory.update_content(final_content)
                 if ctx.summarized_content:
                     old_memory.restatement = ctx.summarized_content
                 try:
                     await self._memory_store.update(old_memory)
-
-                    # Apply preference evolution if detected
-                    if (
-                        preference_changed
-                        and self._preference_evolution_service is not None
-                    ):
-                        new_mem = ctx.candidate.to_memory_item(ctx.user_id)
-                        new_mem.content = final_content
-                        change = ctx.stage_metadata.get("preference_change_obj")
-                        if change is not None:
-                            await self._preference_evolution_service.apply_preference_change(
-                                change=change,
-                                new_memory=new_mem,
-                                old_memory=old_memory,
-                            )
                 except Exception as e:
                     logger.warning("Integration store (update) failed: %s", e)
 

@@ -6,8 +6,9 @@ Generate -> Validate -> Evaluate -> Persist -> Analyze Relationships.
 
 Every step persists results to the database via ISkillStore.
 """
+import inspect
 import logging
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 from ctxforge.core.events import Event
 from ctxforge.core.skill import Skill, SkillEvaluation, SkillScope
@@ -75,8 +76,11 @@ class SkillLifecycleService:
         Returns:
             List of persisted Skill objects that passed all gates.
         """
-        raw_skills = await self._generator.generate_from_session(
-            events, project_id, deduplicate=True,
+        raw_skills = await self._call_generator_without_auto_register(
+            self._generator.generate_from_session,
+            events,
+            project_id,
+            deduplicate=True,
         )
         if not raw_skills:
             return []
@@ -112,8 +116,11 @@ class SkillLifecycleService:
         Returns:
             A persisted Skill, or None if any gate rejected it.
         """
-        skill = await self._generator.generate_from_github(
-            github_url, project_id, github_token,
+        skill = await self._call_generator_without_auto_register(
+            self._generator.generate_from_github,
+            github_url,
+            project_id,
+            github_token,
         )
         if skill is None:
             return None
@@ -142,8 +149,10 @@ class SkillLifecycleService:
         Returns:
             A persisted Skill, or None if any gate rejected it.
         """
-        skill = await self._generator.generate_from_document(
-            file_path, project_id,
+        skill = await self._call_generator_without_auto_register(
+            self._generator.generate_from_document,
+            file_path,
+            project_id,
         )
         if skill is None:
             return None
@@ -189,6 +198,13 @@ class SkillLifecycleService:
 
             eff = skill.effectiveness or {}
             usage_count = eff.get("usage_count", 0)
+            success_count = eff.get("success_count")
+            failure_count = eff.get("failure_count")
+            # Do not retire skills that have recorded usages but zero evaluated
+            # outcomes (success_rate defaults to 0.0 until outcomes exist).
+            if success_count is not None or failure_count is not None:
+                if (success_count or 0) + (failure_count or 0) == 0:
+                    continue
             success_rate = eff.get("success_rate", 0.0)
 
             if usage_count >= min_usage_count and success_rate < min_success_rate:
@@ -242,6 +258,25 @@ class SkillLifecycleService:
                 )
 
         return results
+
+    @staticmethod
+    async def _call_generator_without_auto_register(
+        fn: Any, *args: Any, **kwargs: Any,
+    ) -> Any:
+        """Invoke a generator method with ``auto_register=False`` when supported."""
+        try:
+            sig = inspect.signature(fn)
+            params = sig.parameters
+            accepts_auto_register = (
+                "auto_register" in params
+                or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+            )
+        except (TypeError, ValueError):
+            accepts_auto_register = False
+
+        if accepts_auto_register:
+            return await fn(*args, auto_register=False, **kwargs)
+        return await fn(*args, **kwargs)
 
     async def _validate_evaluate_persist(
         self, skill: Skill,

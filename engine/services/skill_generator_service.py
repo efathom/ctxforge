@@ -52,13 +52,15 @@ class SkillGeneratorService:
         project_id: str,
         max_retries: int = 2,
         deduplicate: bool = True,
+        auto_register: bool = True,
     ) -> List[Skill]:
         """Generate skills from session events with dedup and retry.
 
         Phase 1: Extract candidate metadata.
         Phase 1.5: Deduplicate against existing skills in the database.
         Phase 2: Generate content with validation + retry.
-        Phase 3: Persist each valid skill via register_skill().
+        Phase 3: Persist each valid skill via register_skill() when
+            ``auto_register`` is True.
 
         Args:
             events: List of session events.
@@ -66,6 +68,10 @@ class SkillGeneratorService:
             max_retries: Number of retries on validation failure.
             deduplicate: If True, skip candidates whose names already
                 exist in the store.
+            auto_register: If True, persist generated skills immediately.
+                Callers that perform downstream evaluation (such as
+                ``SkillLifecycleService``) can pass ``False`` so rejected
+                skills are never persisted.
 
         Returns:
             List of generated Skill objects.
@@ -86,7 +92,11 @@ class SkillGeneratorService:
             ]
 
         return await self._generate_skills_with_retry(
-            candidates, project_id, events_text, max_retries,
+            candidates,
+            project_id,
+            events_text,
+            max_retries,
+            auto_register=auto_register,
         )
 
     async def generate_from_observations(
@@ -193,15 +203,18 @@ class SkillGeneratorService:
         github_url: str,
         project_id: str = "default",
         github_token: Optional[str] = None,
+        auto_register: bool = True,
     ) -> Optional[Skill]:
         """Generate a skill from a GitHub repository URL.
 
-        Validates and persists the generated skill to the database.
+        Validates and (when ``auto_register`` is True) persists the generated
+        skill to the database.
 
         Args:
             github_url: GitHub repository URL.
             project_id: Project to register the skill under.
             github_token: Optional GitHub API token.
+            auto_register: If True, persist the validated skill immediately.
 
         Returns:
             A generated Skill, or None if generation/validation failed.
@@ -226,21 +239,25 @@ class SkillGeneratorService:
             )
             return None
 
-        await self._skill_service.register_skill(skill)
+        if auto_register:
+            await self._skill_service.register_skill(skill)
         return skill
 
     async def generate_from_document(
         self,
         file_path: str,
         project_id: str = "default",
+        auto_register: bool = True,
     ) -> Optional[Skill]:
         """Generate a skill from a PDF, DOCX, or PPTX file.
 
-        Validates and persists the generated skill to the database.
+        Validates and (when ``auto_register`` is True) persists the generated
+        skill to the database.
 
         Args:
             file_path: Path to the office document.
             project_id: Project to register the skill under.
+            auto_register: If True, persist the validated skill immediately.
 
         Returns:
             A generated Skill, or None if generation/validation failed.
@@ -262,7 +279,8 @@ class SkillGeneratorService:
             )
             return None
 
-        await self._skill_service.register_skill(skill)
+        if auto_register:
+            await self._skill_service.register_skill(skill)
         return skill
 
     async def _extract_candidates(
@@ -366,11 +384,12 @@ class SkillGeneratorService:
         project_id: str,
         context_text: str,
         max_retries: int = 2,
+        auto_register: bool = True,
     ) -> List[Skill]:
         """Generate skills with validation and retry on failure.
 
         For each candidate, attempts generation up to max_retries + 1 times.
-        Only persists skills that pass validation.
+        Only persists skills that pass validation (when ``auto_register`` is True).
         """
         skills: List[Skill] = []
         for candidate in candidates:
@@ -383,7 +402,8 @@ class SkillGeneratorService:
 
                 validation = self._validator.validate(skill)
                 if validation.is_valid:
-                    await self._skill_service.register_skill(skill)
+                    if auto_register:
+                        await self._skill_service.register_skill(skill)
                     skills.append(skill)
                     break
                 elif attempt < max_retries:
@@ -437,6 +457,14 @@ class SkillGeneratorService:
         scripts = content_data.get("scripts", {})
         references = content_data.get("references", {})
         content_triggers = content_data.get("triggers", [])
+        effective_triggers = [
+            t for t in (content_triggers or triggers) if isinstance(t, str) and t.strip()
+        ]
+        if not effective_triggers and name:
+            # Derive a clean fallback trigger from the kebab-case skill name
+            # so valid skills aren't rejected solely because the LLM omitted
+            # the optional triggers field.
+            effective_triggers = [name.replace("-", " ")]
 
         return Skill(
             name=name,
@@ -446,7 +474,7 @@ class SkillGeneratorService:
             content=instructions,
             category=category,
             when_to_use=when_to_use,
-            triggers=content_triggers or triggers,
+            triggers=effective_triggers,
             structured_content=SkillContent(
                 instructions=instructions,
                 scripts=scripts,

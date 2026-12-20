@@ -10,6 +10,7 @@ and relationship boosts for comprehensive skill ranking.
 """
 import logging
 import re
+from collections import OrderedDict
 from typing import Any, Dict, List, Optional, Set
 
 from ctxforge.core.skill import (
@@ -50,6 +51,7 @@ class SkillMatcher:
         embedding_provider: Optional[Any] = None,
         llm_provider: Optional[Any] = None,
         weights: Optional[Dict[str, float]] = None,
+        max_cache_size: int = 2048,
     ):
         """
         Initialize the matcher.
@@ -59,12 +61,14 @@ class SkillMatcher:
             llm_provider: Optional LLM provider for intelligent matching
             weights: Optional custom weights for composite scoring factors.
                      Keys: trigger, semantic, evaluation, effectiveness, relationship.
+            max_cache_size: Maximum number of cached skill embeddings (LRU).
         """
         self._embedding_provider = embedding_provider
         self._llm_provider = llm_provider
         self._weights = weights or dict(DEFAULT_WEIGHTS)
-        # Cache for skill description embeddings
-        self._embedding_cache: Dict[str, List[float]] = {}
+        self._max_cache_size = max(0, max_cache_size)
+        # Bounded LRU cache for skill description embeddings
+        self._embedding_cache: OrderedDict[str, List[float]] = OrderedDict()
 
     def clear_cache(self) -> None:
         """Clear the embedding cache."""
@@ -119,28 +123,43 @@ class SkillMatcher:
         for skill in available_skills:
             t_score = trigger_scores.get(skill.name, 0.0)
             s_score = semantic_scores.get(skill.name, 0.0)
+
+            # Require at least one query-relevance signal (trigger or semantic)
+            # so unrelated skills cannot score 1.0 solely via relationship boost
+            # or static quality/effectiveness scores.
+            if t_score <= 0.0 and s_score <= 0.0:
+                continue
+
             e_score = self._get_evaluation_score(skill)
             eff_score = self._get_effectiveness_score(skill)
             r_boost = self._get_relationship_boost(skill.name, active_names, rels)
 
-            # Compute weighted sum and normalize by the total weight of
-            # factors that actually contributed a non-zero score, so that
-            # trigger-only matches are not penalized when other signals
-            # are unavailable.
+            # Compute weighted sum normalized over active/present factors.
+            # Evaluation and effectiveness scores are included whenever the
+            # underlying metric is present (even if 0.0), so POOR skills are
+            # penalized rather than having their weight dropped.
             weighted_sum = 0.0
             active_weight = 0.0
-            factors = [
-                (t_score, "trigger"),
-                (s_score, "semantic"),
-                (e_score, "evaluation"),
-                (eff_score, "effectiveness"),
-                (r_boost, "relationship"),
-            ]
-            for score, key in factors:
-                w = self._weights.get(key, 0.0)
-                weighted_sum += score * w
-                if score > 0:
-                    active_weight += w
+            if t_score > 0:
+                w = self._weights.get("trigger", 0.0)
+                weighted_sum += t_score * w
+                active_weight += w
+            if s_score > 0:
+                w = self._weights.get("semantic", 0.0)
+                weighted_sum += s_score * w
+                active_weight += w
+            if e_score is not None:
+                w = self._weights.get("evaluation", 0.0)
+                weighted_sum += e_score * w
+                active_weight += w
+            if eff_score is not None:
+                w = self._weights.get("effectiveness", 0.0)
+                weighted_sum += eff_score * w
+                active_weight += w
+            if r_boost > 0:
+                w = self._weights.get("relationship", 0.0)
+                weighted_sum += r_boost * w
+                active_weight += w
 
             if active_weight > 0:
                 final_score = weighted_sum / active_weight
@@ -153,9 +172,9 @@ class SkillMatcher:
                     reason_parts.append(f"trigger={t_score:.2f}")
                 if s_score > 0:
                     reason_parts.append(f"semantic={s_score:.2f}")
-                if e_score > 0:
+                if e_score is not None:
                     reason_parts.append(f"eval={e_score:.2f}")
-                if eff_score > 0:
+                if eff_score is not None:
                     reason_parts.append(f"eff={eff_score:.2f}")
                 if r_boost > 0:
                     reason_parts.append(f"rel_boost={r_boost:.2f}")
@@ -201,31 +220,49 @@ class SkillMatcher:
             scores[m.skill.name] = m.confidence
         return scores
 
-    def _get_evaluation_score(self, skill: SkillMetadata) -> float:
-        """Extract evaluation overall_score from skill metadata.
+    def _get_evaluation_score(self, skill: SkillMetadata) -> Optional[float]:
+        """Extract evaluation overall_score from skill attributes or metadata.
 
-        The evaluation data is stored on the full Skill object. SkillMetadata
-        carries it via the metadata dict when available.
+        Checks top-level ``skill.evaluation`` (either a ``SkillEvaluation``
+        instance or dict) as well as ``skill.metadata["evaluation"]``.
+        Returns ``None`` when no evaluation data is attached.
         """
-        meta = getattr(skill, "metadata", None)
-        if isinstance(meta, dict):
-            eval_data = meta.get("evaluation")
-            if isinstance(eval_data, dict):
-                score = eval_data.get("overall_score", 0.0)
-                if isinstance(score, (int, float)):
-                    return float(score)
-        return 0.0
+        eval_data = getattr(skill, "evaluation", None)
+        if eval_data is None:
+            meta = getattr(skill, "metadata", None)
+            if isinstance(meta, dict):
+                eval_data = meta.get("evaluation")
 
-    def _get_effectiveness_score(self, skill: SkillMetadata) -> float:
-        """Extract effectiveness success_rate from skill metadata."""
-        meta = getattr(skill, "metadata", None)
-        if isinstance(meta, dict):
-            eff_data = meta.get("effectiveness")
-            if isinstance(eff_data, dict):
-                rate = eff_data.get("success_rate", 0.0)
-                if isinstance(rate, (int, float)):
-                    return float(rate)
-        return 0.0
+        if eval_data is None:
+            return None
+        if isinstance(eval_data, dict):
+            score = eval_data.get("overall_score")
+            if isinstance(score, (int, float)):
+                return float(score)
+        else:
+            score = getattr(eval_data, "overall_score", None)
+            if isinstance(score, (int, float)):
+                return float(score)
+        return None
+
+    def _get_effectiveness_score(self, skill: SkillMetadata) -> Optional[float]:
+        """Extract effectiveness success_rate from skill attributes or metadata.
+
+        Checks top-level ``skill.effectiveness`` as well as
+        ``skill.metadata["effectiveness"]``. Returns ``None`` when no
+        effectiveness data is attached.
+        """
+        eff_data = getattr(skill, "effectiveness", None)
+        if eff_data is None:
+            meta = getattr(skill, "metadata", None)
+            if isinstance(meta, dict):
+                eff_data = meta.get("effectiveness")
+
+        if isinstance(eff_data, dict) and "success_rate" in eff_data:
+            rate = eff_data.get("success_rate")
+            if isinstance(rate, (int, float)):
+                return float(rate)
+        return None
 
     def _get_relationship_boost(
         self,
@@ -269,6 +306,9 @@ class SkillMatcher:
             List of matches with confidence scores
         """
         matches: List[SkillMatch] = []
+        if not query or not query.strip():
+            return matches
+
         query_lower = query.lower()
         query_words = set(query_lower.split())
 
@@ -278,7 +318,9 @@ class SkillMatcher:
             best_reason = ""
 
             for trigger in skill.triggers:
-                trigger_lower = trigger.lower()
+                trigger_lower = trigger.lower().strip()
+                if not trigger_lower:
+                    continue
                 confidence = 0.0
                 reason = ""
 
@@ -341,7 +383,13 @@ class SkillMatcher:
             for skill in skills:
                 # Create a searchable text from skill
                 skill_text = f"{skill.name} {skill.description} {' '.join(skill.triggers)}"
-                skill_embedding = await self._get_embedding(skill_text, cache_key=skill.name)
+                scope_val = getattr(skill, "scope", None)
+                scope_key = getattr(scope_val, "value", scope_val)
+                cache_key = (
+                    f"{scope_key}:{getattr(skill, 'scope_id', '')}:"
+                    f"{skill.name}:{skill_text}"
+                )
+                skill_embedding = await self._get_embedding(skill_text, cache_key=cache_key)
 
                 # Calculate cosine similarity
                 similarity = cosine_similarity(query_embedding, skill_embedding)
@@ -375,12 +423,16 @@ class SkillMatcher:
             Embedding vector
         """
         if cache_key and cache_key in self._embedding_cache:
+            self._embedding_cache.move_to_end(cache_key)
             return self._embedding_cache[cache_key]
 
         embedding = await self._embedding_provider.embed(text)
 
-        if cache_key:
+        if cache_key and self._max_cache_size > 0:
             self._embedding_cache[cache_key] = embedding
+            self._embedding_cache.move_to_end(cache_key)
+            while len(self._embedding_cache) > self._max_cache_size:
+                self._embedding_cache.popitem(last=False)
 
         return embedding
 

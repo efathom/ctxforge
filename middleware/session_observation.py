@@ -53,10 +53,15 @@ class SessionObservationMiddleware(BaseMiddleware):
     ) -> MiddlewareContext:
         result = await next_fn(context)
 
-        # Only run on record phase when session is marked complete.
-        if context.phase != "record":
+        # Only run on record / record_persisted phase when session is complete.
+        if context.phase not in ("record", "record_persisted"):
             return result
-        if not context.get_metadata("session_complete", False):
+        if context.get_metadata("_session_observation_done", False):
+            return result
+        is_complete = context.has_flag("session_complete") or bool(
+            context.get_metadata("session_complete", False)
+        )
+        if not is_complete:
             return result
 
         session = context.session
@@ -67,10 +72,12 @@ class SessionObservationMiddleware(BaseMiddleware):
         if not events:
             return result
 
+        context.set_metadata("_session_observation_done", True)
         observations = await self._extractor.extract(events)
         if not observations:
             return result
 
+        project_id = context.get_metadata("project_id") or self._project_id
         scoped_memories = []
         for obs in observations:
             category = _OBS_TYPE_TO_CATEGORY.get(obs.type, MemoryCategory.CONTEXT)
@@ -78,7 +85,7 @@ class SessionObservationMiddleware(BaseMiddleware):
             scoped_memories.append(ScopedMemory(
                 id=obs_id,
                 scope=MemoryScope.PROJECT,
-                scope_id=self._project_id,
+                scope_id=project_id,
                 category=category,
                 key=f"obs_{obs.type.value}_{obs_id[:8]}",
                 content=obs.summary,

@@ -231,6 +231,7 @@ class ExpertiseRetriever(IExpertiseRetriever, IContextRetriever[ExpertiseItem]):
             limit=config.limit * 2 if config.rerank else config.limit,
             filters=filters if filters else None,
             min_score=config.min_score,
+            include_inactive=config.include_inactive,
         )
         
         if not vector_results:
@@ -273,12 +274,12 @@ class ExpertiseRetriever(IExpertiseRetriever, IContextRetriever[ExpertiseItem]):
                     )
                 )
         
-        # Apply reranking if configured
+        # Apply reranking if configured (preserving reranker order, e.g., MMR diversity)
         if config.rerank and self._reranker:
             results = await self._apply_reranking(query, results)
-        
-        # Sort by score and limit
-        results.sort(key=lambda r: r.score, reverse=True)
+        else:
+            results.sort(key=lambda r: r.score, reverse=True)
+
         return results[:config.limit]
     
     async def retrieve_by_section(
@@ -478,6 +479,11 @@ class HybridExpertiseRetriever(IExpertiseRetriever):
             query=query,
             limit=limit * 2,
         )
+        section_set = set(sections) if sections else None
+        if section_set is not None:
+            keyword_results = [
+                item for item in keyword_results if item.section in section_set
+            ]
         
         # Merge results
         item_scores: Dict[str, float] = {}
@@ -513,6 +519,8 @@ class HybridExpertiseRetriever(IExpertiseRetriever):
         for item_id in sorted_ids:
             item = item_map.get(item_id)
             if item and item.is_active:
+                if section_set is not None and item.section not in section_set:
+                    continue
                 if min_effectiveness <= 0 or item.effectiveness_score >= min_effectiveness:
                     results.append(item)
                     if len(results) >= limit:

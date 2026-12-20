@@ -16,7 +16,6 @@ import sys
 import tempfile
 import threading
 import time
-from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Coroutine, Dict, List, Optional
@@ -30,6 +29,70 @@ from ctxforge.engine.services.tool_bridge import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+class _ThreadLocalStreamProxy:
+    """Thread-safe stdout/stderr multiplexer for in-process skill execution.
+
+    Avoids mutating global ``sys.stdout`` / ``sys.stderr`` per thread via
+    ``contextlib.redirect_stdout`` (which races across concurrent threads).
+    Each worker thread binds its own ``io.StringIO`` buffer in thread-local
+    storage while other threads pass straight through to the wrapped stream.
+    """
+
+    def __init__(self, fallback: Any, local: threading.local, attr: str) -> None:
+        self._fallback = fallback
+        self._local = local
+        self._attr = attr
+
+    def _target(self) -> Any:
+        buf = getattr(self._local, self._attr, None)
+        return buf if buf is not None else self._fallback
+
+    def write(self, s: str) -> int:
+        return self._target().write(s)
+
+    def writelines(self, lines: Any) -> None:
+        self._target().writelines(lines)
+
+    def flush(self) -> None:
+        self._target().flush()
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._target(), name)
+
+
+_STDIO_LOCK = threading.Lock()
+_STDIO_LOCAL = threading.local()
+_STDIO_REFCOUNT = 0
+_ORIG_STDOUT: Any = None
+_ORIG_STDERR: Any = None
+
+
+def _acquire_thread_stdio(stdout_buf: io.StringIO, stderr_buf: io.StringIO) -> None:
+    global _STDIO_REFCOUNT, _ORIG_STDOUT, _ORIG_STDERR
+    with _STDIO_LOCK:
+        if _STDIO_REFCOUNT == 0:
+            _ORIG_STDOUT = sys.stdout
+            _ORIG_STDERR = sys.stderr
+            sys.stdout = _ThreadLocalStreamProxy(_ORIG_STDOUT, _STDIO_LOCAL, "stdout")  # type: ignore[assignment]
+            sys.stderr = _ThreadLocalStreamProxy(_ORIG_STDERR, _STDIO_LOCAL, "stderr")  # type: ignore[assignment]
+        _STDIO_REFCOUNT += 1
+    _STDIO_LOCAL.stdout = stdout_buf
+    _STDIO_LOCAL.stderr = stderr_buf
+
+
+def _release_thread_stdio() -> None:
+    global _STDIO_REFCOUNT, _ORIG_STDOUT, _ORIG_STDERR
+    _STDIO_LOCAL.stdout = None
+    _STDIO_LOCAL.stderr = None
+    with _STDIO_LOCK:
+        _STDIO_REFCOUNT = max(0, _STDIO_REFCOUNT - 1)
+        if _STDIO_REFCOUNT == 0 and _ORIG_STDOUT is not None:
+            sys.stdout = _ORIG_STDOUT
+            sys.stderr = _ORIG_STDERR
+            _ORIG_STDOUT = None
+            _ORIG_STDERR = None
 
 # Patterns that indicate a script should NOT be executed.
 _DANGEROUS_PATTERNS = [
@@ -340,15 +403,16 @@ class SkillExecutionService:
         done_event = threading.Event()
 
         def _worker() -> None:
+            _acquire_thread_stdio(stdout_buf, stderr_buf)
             try:
-                with redirect_stdout(stdout_buf), redirect_stderr(stderr_buf):
-                    exec(code, namespace)  # noqa: S102
+                exec(code, namespace)  # noqa: S102
                 # Convention: if the script sets `result` in its namespace,
                 # that becomes the return value.
                 return_holder["value"] = namespace.get("result")
             except Exception as exc:
                 return_holder["error"] = str(exc)
             finally:
+                _release_thread_stdio()
                 done_event.set()
 
         thread = threading.Thread(target=_worker, daemon=True)
@@ -516,9 +580,14 @@ class SkillExecutionService:
     ) -> None:
         """Update execution statistics on the skill's effectiveness dict."""
         try:
-            skill = await self._skill_service.load_skill_content(
-                name=skill_name,
-            )
+            store = self._skill_service._store
+            skill = await store.get(skill_name, scope, scope_id)
+            if skill is None:
+                skill = await self._skill_service.load_skill_content(
+                    name=skill_name,
+                    user_id=scope_id if scope == SkillScope.USER else None,
+                    project_id=scope_id if scope == SkillScope.PROJECT else None,
+                )
             if skill is None:
                 return
 

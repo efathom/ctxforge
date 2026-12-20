@@ -94,8 +94,17 @@ class ScopedMemoryMiddleware(BaseMiddleware):
         Returns:
             The processed context with memories injected
         """
+        # In multi-phase engine execution, inject once at prepare_session_loaded
+        # (and support standalone/legacy prepare phases with empty phase).
+        if context.phase not in (None, "", "prepare", "prepare_session_loaded", "prepare_context"):
+            return await next(context)
+        if context.get_metadata("_scoped_memory_applied", False):
+            return await next(context)
+        context.set_metadata("_scoped_memory_applied", True)
+
         # Resolve IDs: prefer instance overrides, fall back to context values
         user_id = self._user_id or getattr(context, "user_id", None)
+        project_id = self._project_id or context.get_metadata("project_id")
         session_id = context.session_id
 
         if not user_id:
@@ -106,7 +115,7 @@ class ScopedMemoryMiddleware(BaseMiddleware):
             # Format memories for prompt injection
             memories_text = await self._memory_service.format_for_prompt(
                 user_id=user_id,
-                project_id=self._project_id,
+                project_id=project_id,
                 session_id=session_id,
                 categories=self._categories,
             )
@@ -132,7 +141,7 @@ class ScopedMemoryMiddleware(BaseMiddleware):
 
                 logger.debug(
                     f"Injected scoped memories for user={user_id}, "
-                    f"project={self._project_id}, session={session_id}"
+                    f"project={project_id}, session={session_id}"
                 )
             else:
                 context.record_modification(self.name, {

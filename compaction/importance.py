@@ -126,8 +126,9 @@ class ImportanceCondenser(BaseCondenser):
         events = list(view.events)
         original_count = len(events)
         original_tokens = self.estimate_tokens(events)
+        keep_n = max(0, config.keep_recent)
 
-        if original_count <= config.keep_recent:
+        if original_count <= keep_n and original_tokens <= config.token_threshold:
             return self._create_no_op_result(view)
 
         # Separate system events
@@ -140,12 +141,29 @@ class ImportanceCondenser(BaseCondenser):
         events_to_keep = self._select_important_events(
             system_events,
             scored_events,
-            config.keep_recent,
+            keep_n,
         )
+
+        # If token budget is still exceeded, drop lowest-scored non-system events
+        if self.estimate_tokens(events_to_keep) > config.token_threshold:
+            score_map = {e.event_id: s for e, s in scored_events}
+            system_id_set = {e.event_id for e in system_events}
+            kept_other = [e for e in events_to_keep if e.event_id not in system_id_set]
+            min_keep = 1 if keep_n > 0 else 0
+            # Drop lowest-importance (tie-breaking oldest) first
+            kept_other.sort(key=lambda e: (score_map.get(e.event_id, 0.0), e.timestamp))
+            while (
+                len(kept_other) > min_keep
+                and self.estimate_tokens(system_events + kept_other) > config.token_threshold
+            ):
+                kept_other.pop(0)
+            events_to_keep = system_events + kept_other
 
         # Determine which events were removed
         kept_ids = {e.event_id for e in events_to_keep}
         events_removed = [e for e in events if e.event_id not in kept_ids]
+        if not events_removed:
+            return self._create_no_op_result(view)
 
         # Calculate tokens saved
         new_tokens = self.estimate_tokens(events_to_keep)

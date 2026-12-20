@@ -320,9 +320,16 @@ class StructuredSummarizingCondenser:
             )
 
         # Split events into: keep_first, to_summarize, keep_last
-        first_events = events[:self._keep_first]
-        last_events = events[-self._keep_last:]
-        middle_events = events[self._keep_first:-self._keep_last]
+        # Handle keep_first == 0 and keep_last == 0 safely (avoid events[-0:] bug)
+        keep_first = max(0, self._keep_first)
+        keep_last = max(0, self._keep_last)
+        first_events = events[:keep_first] if keep_first > 0 else []
+        if keep_last > 0:
+            last_events = events[-keep_last:]
+            middle_events = events[keep_first:-keep_last]
+        else:
+            last_events = []
+            middle_events = events[keep_first:]
 
         if not middle_events:
             return CondensationResult(

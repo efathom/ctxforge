@@ -107,18 +107,34 @@ class QueryRewriterMiddleware(BaseMiddleware):
         next_fn: NextFunction,
     ) -> MiddlewareContext:
         """Process and potentially rewrite the query."""
-        # Only act during prepare phase
+        # Only act during prepare phases (including prepare_session_loaded where
+        # ContextEngine attaches session history for pronoun/coreference resolution).
         phase = context.get_metadata("phase") or context.phase
-        if phase not in ("prepare", "prepare_input", "prepare_context"):
+        if phase not in (
+            "prepare",
+            "prepare_input",
+            "prepare_session_loaded",
+            "prepare_context",
+        ):
             return await next_fn(context)
+
+        # Avoid double-rewriting the same context once it has already been
+        # processed with session history (or already rewritten).
+        already_applied = bool(context.get_metadata("_query_rewriter_applied", False))
+        had_session = bool(context.get_metadata("_query_rewriter_had_session", False))
+        if already_applied:
+            if had_session or context.session is None:
+                return await next_fn(context)
+            if context.get_metadata("query_rewriter.was_rewritten"):
+                return await next_fn(context)
 
         # Check if rewriter is available
         if self._rewriter is None:
             logger.debug("Query rewriter service not available, skipping")
             return await next_fn(context)
 
-        # Get user input
-        user_input = context.user_input
+        # Prefer processed_input so upstream sanitization/PII redaction is preserved
+        user_input = context.processed_input or context.user_input
         if not user_input:
             return await next_fn(context)
 
@@ -147,6 +163,8 @@ class QueryRewriterMiddleware(BaseMiddleware):
 
         # Record the result in metadata
         self._record_result(context, result)
+        context.set_metadata("_query_rewriter_applied", True)
+        context.set_metadata("_query_rewriter_had_session", context.session is not None)
 
         # Update processed input if rewritten
         if result.was_rewritten:

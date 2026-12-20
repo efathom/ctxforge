@@ -354,9 +354,10 @@ class GraphService:
             and getattr(el_cfg, "run_on_ingest", True)
         ):
             try:
-                all_nodes = await self._store.search_nodes_semantic(
-                    session.user_id, [], limit=200
-                ) if self._embed else []
+                node_res = await self._store.search(
+                    session.user_id, "", scope="nodes", limit=200
+                )
+                all_nodes = list(node_res.nodes or [])
             except Exception:
                 all_nodes = []
             if len(all_nodes) >= 2:

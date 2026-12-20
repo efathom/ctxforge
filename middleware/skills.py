@@ -129,6 +129,19 @@ class SkillsMiddleware(BaseMiddleware):
         Returns:
             The processed context with skills injected
         """
+        # In multi-phase engine execution, run once at prepare_session_loaded
+        # (after session is loaded and input sanitization/query rewriting ran).
+        # Also run for standalone calls with empty or legacy prepare phases.
+        if context.phase not in (None, "", "prepare", "prepare_session_loaded", "prepare_context"):
+            return await next(context)
+        if context.get_metadata("_skills_middleware_applied", False):
+            return await next(context)
+        context.set_metadata("_skills_middleware_applied", True)
+
+        user_id = self._user_id or context.user_id
+        project_id = self._project_id or context.get_metadata("project_id")
+        query_input = context.processed_input or context.user_input
+
         skills_index_text = ""
         activated_skills_text = ""
         activated_skill_names: List[str] = []
@@ -136,8 +149,8 @@ class SkillsMiddleware(BaseMiddleware):
         try:
             # 1. Get available skills (metadata only - progressive disclosure)
             skills = await self._skill_service.get_available_skills(
-                user_id=self._user_id,
-                project_id=self._project_id,
+                user_id=user_id,
+                project_id=project_id,
                 include_inherited=self._include_inherited,
             )
 
@@ -146,10 +159,12 @@ class SkillsMiddleware(BaseMiddleware):
                 skills_index_text = self._skill_service.format_skills_index(skills)
                 context.add_flag("skills_index_injected")
 
-            # 3. Auto-activate matching skills
-            if self._auto_activate and context.user_input:
+            # 3. Auto-activate matching skills using processed (sanitized/rewritten) input
+            if self._auto_activate and query_input:
                 activated_skills = await self._auto_activate_skills(
-                    context.user_input
+                    query_input,
+                    user_id=user_id,
+                    project_id=project_id,
                 )
 
                 # 3a. Enforce prerequisites: filter out skills whose
@@ -321,6 +336,8 @@ class SkillsMiddleware(BaseMiddleware):
     async def _auto_activate_skills(
         self,
         user_input: str,
+        user_id: Optional[str] = None,
+        project_id: Optional[str] = None,
     ) -> List[Skill]:
         """
         Find and load matching skills based on user input.
@@ -331,15 +348,20 @@ class SkillsMiddleware(BaseMiddleware):
 
         Args:
             user_input: The user's input text
+            user_id: Effective user ID for this request
+            project_id: Effective project ID for this request
 
         Returns:
             List of fully loaded skills
         """
+        eff_user_id = user_id if user_id is not None else self._user_id
+        eff_project_id = project_id if project_id is not None else self._project_id
+
         # Match skills to the query
         matches = await self._skill_service.match_skills(
             query=user_input,
-            user_id=self._user_id,
-            project_id=self._project_id,
+            user_id=eff_user_id,
+            project_id=eff_project_id,
             threshold=self._confidence_threshold,
         )
 
@@ -352,8 +374,8 @@ class SkillsMiddleware(BaseMiddleware):
         for match in top_matches:
             skill = await self._skill_service.load_skill_content(
                 name=match.skill.name,
-                user_id=self._user_id,
-                project_id=self._project_id,
+                user_id=eff_user_id,
+                project_id=eff_project_id,
             )
             if skill:
                 activated.append(skill)
@@ -373,8 +395,8 @@ class SkillsMiddleware(BaseMiddleware):
                     continue
                 comp_skill = await self._skill_service.load_skill_content(
                     name=comp_name,
-                    user_id=self._user_id,
-                    project_id=self._project_id,
+                    user_id=eff_user_id,
+                    project_id=eff_project_id,
                 )
                 if comp_skill:
                     activated.append(comp_skill)
@@ -386,7 +408,10 @@ class SkillsMiddleware(BaseMiddleware):
         # Resolve composed_of sub-skill chains
         if self._resolve_composed:
             sub_skills = await self._resolve_composed_skills(
-                activated, activated_names
+                activated,
+                activated_names,
+                user_id=eff_user_id,
+                project_id=eff_project_id,
             )
             for sub in sub_skills:
                 if len(activated) >= self._max_auto_skills:
@@ -426,16 +451,22 @@ class SkillsMiddleware(BaseMiddleware):
         self,
         activated: List[Skill],
         activated_names: Set[str],
+        user_id: Optional[str] = None,
+        project_id: Optional[str] = None,
     ) -> List[Skill]:
         """Resolve composed_of sub-skill chains for activated skills.
 
         Args:
             activated: Currently activated skills
             activated_names: Names of activated skills
+            user_id: Effective user ID for this request
+            project_id: Effective project ID for this request
 
         Returns:
             List of additional sub-skills to load
         """
+        eff_user_id = user_id if user_id is not None else self._user_id
+        eff_project_id = project_id if project_id is not None else self._project_id
         sub_skills: List[Skill] = []
         for skill in list(activated):
             if not skill.composed_of:
@@ -445,8 +476,8 @@ class SkillsMiddleware(BaseMiddleware):
                     continue
                 sub_skill = await self._skill_service.load_skill_content(
                     name=sub_name,
-                    user_id=self._user_id,
-                    project_id=self._project_id,
+                    user_id=eff_user_id,
+                    project_id=eff_project_id,
                 )
                 if sub_skill:
                     sub_skills.append(sub_skill)
@@ -539,17 +570,24 @@ class SkillRequestMiddleware(BaseMiddleware):
         Returns:
             The processed context
         """
-        if not context.user_input:
+        if context.phase not in (None, "", "prepare", "prepare_session_loaded", "prepare_context"):
+            return await next(context)
+        if context.get_metadata("_skill_request_applied", False):
+            return await next(context)
+        context.set_metadata("_skill_request_applied", True)
+
+        query_input = context.processed_input or context.user_input
+        if not query_input:
             return await next(context)
 
-        input_lower = context.user_input.lower()
+        input_lower = query_input.lower()
 
         # Check for skill request patterns
         for pattern in self._request_patterns:
             if pattern in input_lower:
                 # Extract skill name (assume it follows the pattern)
                 skill_name = self._extract_skill_name(
-                    context.user_input, pattern
+                    query_input, pattern
                 )
                 if skill_name:
                     await self._load_and_inject_skill(context, skill_name)
@@ -604,10 +642,12 @@ class SkillRequestMiddleware(BaseMiddleware):
             skill_name: Name of the skill to load
         """
         try:
+            user_id = self._user_id or context.user_id
+            project_id = self._project_id or context.get_metadata("project_id")
             skill = await self._skill_service.load_skill_content(
                 name=skill_name,
-                user_id=self._user_id,
-                project_id=self._project_id,
+                user_id=user_id,
+                project_id=project_id,
             )
 
             if skill:
