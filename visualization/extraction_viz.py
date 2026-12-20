@@ -213,11 +213,14 @@ def _build_html(
         # Add highlighted span
         span_text = text[h.start_pos:h.end_pos]
         tooltip_html = html.escape(h.tooltip).replace('\n', '<br>')
+        safe_color = html.escape(
+            str(h.color).replace(";", "").replace("\n", ""), quote=True
+        )
         
         html_parts.append(
             f'<span class="highlight" '
-            f'style="background-color:{h.color};" '
-            f'data-info="{html.escape(json.dumps(h.data))}">'
+            f'style="background-color:{safe_color};" '
+            f'data-info="{html.escape(json.dumps(h.data), quote=True)}">'
             f'<span class="tooltip">{tooltip_html}</span>'
             f'{html.escape(span_text)}'
             f'</span>'
@@ -234,8 +237,11 @@ def _build_html(
     # Build legend
     legend_items: List[str] = []
     for label, color in color_map.items():
+        safe_legend_color = html.escape(
+            str(color).replace(";", "").replace("\n", ""), quote=True
+        )
         legend_items.append(
-            f'<span class="legend-item" style="background-color:{color};">{html.escape(label)}</span>'
+            f'<span class="legend-item" style="background-color:{safe_legend_color};">{html.escape(label)}</span>'
         )
     legend_html = ' '.join(legend_items)
     

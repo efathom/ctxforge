@@ -52,7 +52,7 @@ class InMemoryGraphStore(IGraphStore):
         self._edges: Dict[Tuple[str, str], GraphEdge] = {}
         self._communities: Dict[Tuple[str, str], GraphCommunity] = {}
         self._memberships: Dict[Tuple[str, str], set[str]] = {}  # (scope_id, community_id) -> {node_id}
-        self._enhanced_indexes: Dict[str, object] = {}  # scope_id -> EnhancedMemoryIndex
+        self._enhanced_indexes: Dict[str, EnhancedMemoryIndex] = {}  # scope_id -> EnhancedMemoryIndex
 
     async def add_episodes(self, scope_id: str, episodes: List[GraphEpisode]) -> int:
         """Store/overwrite episodes by `(scope_id, episode_id)`."""

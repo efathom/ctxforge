@@ -3,14 +3,7 @@
 # Core dependencies
 pydantic>=2.14.4
 python-dateutil>=3.0.0
-
-# Optional: YAML configuration support
 pyyaml>=6.0.4
-
-# Optional: Async utilities
-aiofiles>=25.1.0
-
-# Optional: Environment variable loading
 python-dotenv>=1.2.4
 
 # Testing
@@ -22,12 +15,13 @@ pytest-cov>=7.1.0
 black>=26.10.1
 isort>=9.0.2
 mypy>=2.4.1
+ruff>=0.17.6
 
 # Optional: LLM providers (install as needed)
 # pip install ctxforge[openai]
 openai>=3.59.0
 # pip install ctxforge[anthropic]
-# anthropic>=0.5.0
+# anthropic>=2.14.0
 
 # Optional: Storage backends (install as needed)
 # pip install ctxforge[redis]
@@ -36,6 +30,8 @@ redis>=8.1.0
 asyncpg>=0.32.0
 # pip install ctxforge[mysql]
 aiomysql>=0.3.2
+# pip install ctxforge[neo4j]
+# neo4j>=5.0.0
 
 # Optional: Vector stores (install as needed)
 # pip install ctxforge[pinecone]
@@ -44,8 +40,6 @@ pinecone-client>=6.0.0
 chromadb>=1.5.9
 # pip install ctxforge[weaviate]
 weaviate-client>=4.24.1
-# pip install ctxforge[qdrant]
-# qdrant-client>=1.6.0
 
 # Optional: Observability (install as needed)
 # opentelemetry-api>=1.20.0

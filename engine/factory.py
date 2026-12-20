@@ -6,8 +6,10 @@ M1 refactor:
 - Adds config-driven middleware pipelines (prepare/record) using middleware chain.
 """
 
+import hashlib
 import importlib
 import inspect
+import json
 import logging
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
@@ -80,9 +82,76 @@ class EngineFactory:
         self._llm_provider_cache: Dict[str, "ILLMProvider"] = {}
         self._embedding_provider_cache: Dict[str, "IEmbeddingProvider"] = {}
     
+    async def _cleanup_owned_resources(self, owned_resources: List[Any]) -> None:
+        """Best-effort teardown of already-initialized resources on partial create() failure."""
+        seen: set[int] = set()
+        for res in reversed(owned_resources):
+            if id(res) in seen:
+                continue
+            seen.add(id(res))
+            for attr in ("close", "aclose", "disconnect"):
+                fn = getattr(res, attr, None)
+                if callable(fn):
+                    try:
+                        out = fn()
+                        if inspect.isawaitable(out):
+                            await out
+                    except Exception as exc:
+                        logger.warning(
+                            "Cleanup of %s.%s() failed after create() error: %s",
+                            type(res).__name__,
+                            attr,
+                            exc,
+                        )
+                    break
+
     async def create(
         self,
         config: EngineConfig,
+        session_store: Optional[ISessionStore] = None,
+        memory_store: Optional[IMemoryStore] = None,
+        retriever: Optional[IRetriever] = None,
+        condenser: Optional[ICondenser] = None,
+        assembler: Optional[IContextAssembler] = None,
+        extractor: Optional[IMemoryExtractor] = None,
+        embedding_provider: Optional[IEmbeddingProvider] = None,
+        vector_store: Optional[IVectorStore] = None,
+        expertise_store: Optional[IExpertiseStore] = None,
+        expertise_embedding_provider: Optional[IEmbeddingProvider] = None,
+        expertise_vector_store: Optional[IVectorStore] = None,
+        expertise_retriever: Optional[IExpertiseRetriever] = None,
+        reflector: Optional[Any] = None,
+        curator: Optional[Any] = None,
+    ) -> CtxForge:
+        """Create a CtxForge instance, cleaning up initialized resources on partial failure."""
+        owned_resources: List[Any] = []
+        try:
+            return await self._create_inner(
+                config=config,
+                owned_resources=owned_resources,
+                session_store=session_store,
+                memory_store=memory_store,
+                retriever=retriever,
+                condenser=condenser,
+                assembler=assembler,
+                extractor=extractor,
+                embedding_provider=embedding_provider,
+                vector_store=vector_store,
+                expertise_store=expertise_store,
+                expertise_embedding_provider=expertise_embedding_provider,
+                expertise_vector_store=expertise_vector_store,
+                expertise_retriever=expertise_retriever,
+                reflector=reflector,
+                curator=curator,
+            )
+        except Exception:
+            await self._cleanup_owned_resources(owned_resources)
+            raise
+
+    async def _create_inner(
+        self,
+        config: EngineConfig,
+        owned_resources: List[Any],
         session_store: Optional[ISessionStore] = None,
         memory_store: Optional[IMemoryStore] = None,
         retriever: Optional[IRetriever] = None,
@@ -116,7 +185,6 @@ class EngineFactory:
         Returns:
             Configured ctxforge instance
         """
-        owned_resources: List[Any] = []
 
         # Resolve components from registry if not provided
         owns_session_store = session_store is None
@@ -221,7 +289,7 @@ class EngineFactory:
 
             if expertise_retriever is None and expertise_store is not None and expertise_indexer is not None:
                 from ctxforge.retrieval.retrievers.expertise import ExpertiseRetriever
-                exp_reranker = None
+                exp_reranker: Optional[Any] = None
                 if getattr(config.expertise.retrieval, "rerank_enabled", False):
                     reranker_name = (getattr(config.expertise.retrieval, "reranker", None) or "effectiveness").lower()
                     if reranker_name == "llm":
@@ -833,9 +901,19 @@ class EngineFactory:
         """
         provider_name = (getattr(config.llm.provider, "value", None) or str(config.llm.provider)).lower()
         
-        # Build cache key from relevant config fields
+        # Build cache key from ALL security- and behavior-relevant config fields
+        # (including a hash of api_key) to prevent cross-tenant credential bleed.
         extra = dict(config.llm.extra_params or {})
-        cache_key = f"{provider_name}|{config.llm.api_base or ''}|{config.llm.model}|{extra.get('azure_endpoint', '')}|{extra.get('api_version', '')}"
+        effective_api_key = str(config.llm.api_key or extra.get("api_key") or "")
+        key_digest = hashlib.sha256(effective_api_key.encode("utf-8")).hexdigest()
+        safe_extra = {k: v for k, v in extra.items() if k != "api_key"}
+        extra_serialized = json.dumps(safe_extra, sort_keys=True, default=str)
+        cache_key = (
+            f"{provider_name}|{key_digest}|{config.llm.api_base or ''}|"
+            f"{config.llm.model}|{config.llm.max_tokens}|{config.llm.temperature}|"
+            f"{config.llm.timeout}|{config.llm.max_retries}|"
+            f"{config.storage.memory.vector.embedding.model}|{extra_serialized}"
+        )
         
         if cache_key in self._llm_provider_cache:
             return self._llm_provider_cache[cache_key]

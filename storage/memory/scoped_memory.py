@@ -4,7 +4,7 @@ In-memory scoped memory store implementation.
 Suitable for testing and single-instance deployments.
 """
 import asyncio
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Dict, List, Optional
 
 from ctxforge.core.scoped_memory import (
@@ -141,7 +141,7 @@ class InMemoryScopedMemoryStore:
 
     async def update(self, memory: ScopedMemory) -> None:
         """Update an existing memory."""
-        memory.updated_at = datetime.now()
+        memory.updated_at = datetime.now(timezone.utc)
         await self.save(memory)
 
     async def count(

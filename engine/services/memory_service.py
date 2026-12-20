@@ -124,13 +124,15 @@ class MemoryService:
             if not items:
                 break
 
+            batch_deleted = 0
             for mem in items:
                 if mem.memory_id:
                     ok = await self._store.delete(mem.memory_id)
                     if ok:
                         deleted += 1
+                        batch_deleted += 1
 
-            if len(items) < batch_size:
+            if batch_deleted == 0 or len(items) < batch_size:
                 break
 
         if self._indexer is not None:

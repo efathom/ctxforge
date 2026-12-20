@@ -172,7 +172,7 @@ class WeaviateStore(IVectorStore):
                 lambda: weaviate.connect_to_weaviate_cloud(
                     cluster_url=self._config.url,
                     auth_credentials=Auth.api_key(self._config.api_key),
-                    additional_headers=self._config.additional_headers,
+                    headers=self._config.additional_headers,
                 )
             )
         else:
@@ -189,7 +189,7 @@ class WeaviateStore(IVectorStore):
                     host=host,
                     port=port,
                     grpc_port=self._config.grpc_port,
-                    additional_headers=self._config.additional_headers,
+                    headers=self._config.additional_headers,
                 )
             )
         
@@ -306,7 +306,7 @@ class WeaviateStore(IVectorStore):
                     properties[key] = str(value)
             
             data_objects.append(DataObject(
-                uuid=vec.id if self._is_valid_uuid(vec.id) else None,
+                uuid=self._to_weaviate_uuid(vec.id, tenant),
                 properties=properties,
                 vector=vec.embedding,
             ))
@@ -340,6 +340,14 @@ class WeaviateStore(IVectorStore):
             return True
         except (ValueError, AttributeError):
             return False
+
+    def _to_weaviate_uuid(self, vec_id: str, tenant: Optional[str] = None) -> str:
+        """Return vec_id if valid UUID, else a deterministic UUIDv5 scoped to tenant."""
+        import uuid
+
+        if self._is_valid_uuid(vec_id):
+            return vec_id
+        return str(uuid.uuid5(uuid.NAMESPACE_URL, f"{tenant or ''}:{vec_id}"))
     
     async def query(
         self,
@@ -414,12 +422,13 @@ class WeaviateStore(IVectorStore):
             if self._config.metric == DistanceMetric.COSINE:
                 score = 1 - distance
             elif self._config.metric == DistanceMetric.DOT_PRODUCT:
-                score = distance  # For dot product, higher is better
+                # Weaviate returns negative dot product as distance
+                score = -distance
             else:
                 score = 1 / (1 + distance)
             
             query_results.append(VectorQueryResult(
-                id=str(obj.uuid) if obj.uuid else obj.properties.get("memory_id", ""),
+                id=obj.properties.get("memory_id") or (str(obj.uuid) if obj.uuid else ""),
                 score=score,
                 embedding=obj.vector.get("default") if include_embedding and obj.vector else None,
                 metadata=metadata,
@@ -546,31 +555,31 @@ class WeaviateStore(IVectorStore):
         
         for vec_id in ids:
             try:
-                if self._is_valid_uuid(vec_id):
-                    obj = await loop.run_in_executor(
-                        None,
-                        lambda vid=vec_id: self._collection.query.fetch_object_by_id(
-                            uuid=vid,
-                            include_vector=True,
-                        )
+                weaviate_uuid = self._to_weaviate_uuid(vec_id, tenant)
+                obj = await loop.run_in_executor(
+                    None,
+                    lambda vid=weaviate_uuid: self._collection.query.fetch_object_by_id(
+                        uuid=vid,
+                        include_vector=True,
                     )
+                )
+                
+                if obj:
+                    if tenant and obj.properties.get("namespace") != tenant:
+                        continue
+                    metadata = {}
+                    if obj.properties.get("metadata_json"):
+                        try:
+                            metadata = json.loads(obj.properties["metadata_json"])
+                        except json.JSONDecodeError:
+                            pass
                     
-                    if obj:
-                        if tenant and obj.properties.get("namespace") != tenant:
-                            continue
-                        metadata = {}
-                        if obj.properties.get("metadata_json"):
-                            try:
-                                metadata = json.loads(obj.properties["metadata_json"])
-                            except json.JSONDecodeError:
-                                pass
-                        
-                        records[vec_id] = VectorRecord(
-                            id=vec_id,
-                            embedding=obj.vector.get("default", []) if obj.vector else [],
-                            metadata=metadata,
-                            content=obj.properties.get("content"),
-                        )
+                    records[vec_id] = VectorRecord(
+                        id=obj.properties.get("memory_id") or vec_id,
+                        embedding=obj.vector.get("default", []) if obj.vector else [],
+                        metadata=metadata,
+                        content=obj.properties.get("content"),
+                    )
             except Exception:
                 continue  # Skip failed fetches
         
@@ -602,23 +611,23 @@ class WeaviateStore(IVectorStore):
         
         for vec_id in ids:
             try:
-                if self._is_valid_uuid(vec_id):
-                    if tenant:
-                        obj = await loop.run_in_executor(
-                            None,
-                            lambda vid=vec_id: self._collection.query.fetch_object_by_id(
-                                uuid=vid,
-                                include_vector=False,
-                            ),
-                        )
-                        if not obj or obj.properties.get("namespace") != tenant:
-                            continue
-                    success = await loop.run_in_executor(
+                weaviate_uuid = self._to_weaviate_uuid(vec_id, tenant)
+                if tenant:
+                    obj = await loop.run_in_executor(
                         None,
-                        lambda vid=vec_id: self._collection.data.delete_by_id(uuid=vid)
+                        lambda vid=weaviate_uuid: self._collection.query.fetch_object_by_id(
+                            uuid=vid,
+                            include_vector=False,
+                        ),
                     )
-                    if success:
-                        deleted += 1
+                    if not obj or obj.properties.get("namespace") != tenant:
+                        continue
+                success = await loop.run_in_executor(
+                    None,
+                    lambda vid=weaviate_uuid: self._collection.data.delete_by_id(uuid=vid)
+                )
+                if success:
+                    deleted += 1
             except Exception:
                 continue
         

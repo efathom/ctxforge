@@ -18,9 +18,13 @@ def _compute_recency_weight(created_at: datetime, half_life_days: float = 7.0) -
     now = datetime.now(timezone.utc)
     if created_at.tzinfo is None:
         created_at = created_at.replace(tzinfo=timezone.utc)
-    age_days = (now - created_at).total_seconds() / 86400
+    age_days = max(0.0, (now - created_at).total_seconds() / 86400)
+    if half_life_days <= 0:
+        return 1.0 if age_days <= 0 else 0.0
     decay_rate = math.log(2) / half_life_days
     weight = math.exp(-decay_rate * age_days)
+    if math.isnan(weight):
+        return 0.0
     return max(0.0, min(1.0, weight))
 
 

@@ -177,11 +177,13 @@ class MySQLMemoryStore(IMemoryStore):
             conditions.append(f"memory_type IN ({placeholders})")
             params.extend(type_values)
         
-        # Filter by tags (using JSON_CONTAINS)
+        # Filter by tags (OR semantics, consistent with Postgres/Redis/InMemory)
         if query.tags:
+            tag_clauses = []
             for tag in query.tags:
-                conditions.append("JSON_CONTAINS(tags, %s)")
+                tag_clauses.append("JSON_CONTAINS(tags, %s)")
                 params.append(json.dumps(tag))
+            conditions.append("(" + " OR ".join(tag_clauses) + ")")
         
         # Filter by confidence
         conditions.append("confidence_score >= %s")
@@ -194,13 +196,21 @@ class MySQLMemoryStore(IMemoryStore):
         # Full-text search
         order_by = "created_at DESC"
         if query.query_text:
+            # Escape LIKE wildcards so literal %, _, \ in user input don't act as wildcards
+            escaped_like = (
+                query.query_text
+                .replace("\\", "\\\\")
+                .replace("%", "\\%")
+                .replace("_", "\\_")
+            )
             # Use MATCH...AGAINST for full-text search
             # Note: MATCH returns 0 for short words, so we also add a LIKE fallback
             conditions.append(
-                "(MATCH(content) AGAINST(%s IN NATURAL LANGUAGE MODE) OR content LIKE %s)"
+                "(MATCH(content) AGAINST(%s IN NATURAL LANGUAGE MODE) "
+                "OR content LIKE %s ESCAPE '\\\\')"
             )
             params.append(query.query_text)
-            params.append(f"%{query.query_text}%")
+            params.append(f"%{escaped_like}%")
             
             # Order by relevance
             order_by = (

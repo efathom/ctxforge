@@ -15,7 +15,11 @@ from ctxforge.core.scoped_memory import (
     ScopedMemoryQuery,
 )
 from ctxforge.engine.registry import registry
-from ctxforge.storage.connection import MySQLConfig, MySQLConnectionManager
+from ctxforge.storage.connection import (
+    MySQLConfig,
+    MySQLConnectionManager,
+    validate_sql_identifier,
+)
 
 # SQL statements for table creation
 CREATE_SCOPED_MEMORIES_TABLE = """
@@ -65,7 +69,7 @@ class MySQLScopedMemoryStore:
         self.config = config or MySQLConfig()
         self._manager = connection_manager or MySQLConnectionManager(self.config)
         self._owns_connection = connection_manager is None
-        self._table_name = table_name
+        self._table_name = validate_sql_identifier(table_name, "table_name")
         self._initialized = False
 
     async def connect(self) -> None:

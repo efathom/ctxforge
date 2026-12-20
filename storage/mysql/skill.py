@@ -17,7 +17,11 @@ from ctxforge.core.skill import (
     SkillScope,
 )
 from ctxforge.engine.registry import registry
-from ctxforge.storage.connection import MySQLConfig, MySQLConnectionManager
+from ctxforge.storage.connection import (
+    MySQLConfig,
+    MySQLConnectionManager,
+    validate_sql_identifier,
+)
 
 # SQL statements for table creation
 CREATE_SKILLS_TABLE = """
@@ -90,7 +94,7 @@ class MySQLSkillStore:
         self.config = config or MySQLConfig()
         self._manager = connection_manager or MySQLConnectionManager(self.config)
         self._owns_connection = connection_manager is None
-        self._table_name = table_name
+        self._table_name = validate_sql_identifier(table_name, "table_name")
         self._initialized = False
 
     async def connect(self) -> None:

@@ -309,7 +309,8 @@ class ExpertiseTrainer:
                 expertise_id=expertise_id,
                 limit=limit,
             )
-        return await self._retriever.retrieve(
+        legacy_retrieve: Any = self._retriever.retrieve
+        return await legacy_retrieve(
             query=query,
             expertise_id=expertise_id,
             top_k=limit,

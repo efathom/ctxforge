@@ -12,7 +12,11 @@ from ctxforge.core.exceptions import StorageError
 from ctxforge.core.memory import MemoryItem, MemoryQuery
 from ctxforge.engine.registry import registry
 from ctxforge.protocols.storage import IMemoryStore
-from ctxforge.storage.connection import PostgresConfig, PostgresConnectionManager
+from ctxforge.storage.connection import (
+    PostgresConfig,
+    PostgresConnectionManager,
+    validate_sql_identifier,
+)
 
 # SQL statements for table creation
 CREATE_MEMORIES_TABLE = """
@@ -71,6 +75,7 @@ class PostgresMemoryStore(IMemoryStore):
             connection_manager: Optional pre-existing connection manager
         """
         self.config = config or PostgresConfig()
+        validate_sql_identifier(self.config.memories_table, "memories_table")
         self._manager = connection_manager or PostgresConnectionManager(self.config)
         self._owns_connection = connection_manager is None
         self._initialized = False
@@ -439,28 +444,56 @@ class PostgresMemoryStore(IMemoryStore):
             List of memories ordered by similarity
         """
         await self.initialize()
-        
-        # This uses pgvector's cosine distance operator
-        # Requires: CREATE EXTENSION vector;
+        if not embedding:
+            return []
+
+        # Try pgvector cosine distance first (when pgvector extension is installed
+        # and FLOAT[] can be cast to vector); fall back to in-Python cosine similarity
+        # over the FLOAT[] column so vector search works on plain PostgreSQL too.
         query = f"""
-            SELECT data, 1 - (embedding <=> $2::vector) as similarity
+            SELECT data, 1 - (embedding::vector <=> $2::vector) as similarity
             FROM {self.config.memories_table}
-            WHERE user_id = $1 
+            WHERE user_id = $1
               AND is_active = TRUE
               AND embedding IS NOT NULL
-              AND 1 - (embedding <=> $2::vector) >= $3
-            ORDER BY embedding <=> $2::vector
+              AND 1 - (embedding::vector <=> $2::vector) >= $3
+            ORDER BY embedding::vector <=> $2::vector
             LIMIT $4
         """
-        
+
         try:
             rows = await self._manager.fetch(
                 query, user_id, embedding, min_similarity, limit
             )
             return [self._deserialize_memory(row) for row in rows]
         except Exception as e:
-            # pgvector not installed, fall back to no results
-            if "operator does not exist" in str(e):
-                return []
-            raise
+            err_lower = str(e).lower()
+            if (
+                "operator does not exist" not in err_lower
+                and "type \"vector\" does not exist" not in err_lower
+                and "cannot cast" not in err_lower
+            ):
+                raise
+
+        from ctxforge.utils.math import cosine_similarity
+
+        fallback_query = f"""
+            SELECT data, embedding
+            FROM {self.config.memories_table}
+            WHERE user_id = $1
+              AND is_active = TRUE
+              AND embedding IS NOT NULL
+              AND (expires_at IS NULL OR expires_at > NOW())
+        """
+        rows = await self._manager.fetch(fallback_query, user_id)
+        scored: List[tuple] = []
+        for row in rows:
+            emb = row.get("embedding")
+            if not emb:
+                continue
+            sim = cosine_similarity(embedding, list(emb))
+            if sim >= min_similarity:
+                scored.append((sim, self._deserialize_memory(row)))
+        scored.sort(key=lambda x: x[0], reverse=True)
+        return [m for _, m in scored[:limit]]
 

@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 import logging
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import List, Optional
 
 from ctxforge.core.events import Event, EventType
@@ -132,7 +132,7 @@ class IntentNoteService:
 
         # Stamp generation time if not set by model (should be rare; default exists)
         if note.generated_at is None:
-            note.generated_at = datetime.now()
+            note.generated_at = datetime.now(timezone.utc)
 
         return note
 

@@ -183,29 +183,33 @@ def personalized_pagerank(
         nid: seed_scores.get(nid, 0.0) / total_seed for nid in all_ids
     }
 
+    # Precompute outgoing transition weights once: O(|V| + |E|) per iteration
+    # instead of O(|V| * (|V| + |E|)).
+    transitions: Dict[str, List[Tuple[str, float]]] = {}
+    for src in all_ids:
+        neighbours = adj.get(src, [])
+        if not neighbours:
+            continue
+        total_weight = sum(w for _, w in neighbours)
+        if total_weight < 1e-12:
+            continue
+        transitions[src] = [(tgt, w / total_weight) for tgt, w in neighbours]
+
     # Initialise rank uniformly.
     n = len(all_ids)
     rank: Dict[str, float] = {nid: 1.0 / n for nid in all_ids}
 
     for _ in range(max_iterations):
-        new_rank: Dict[str, float] = {}
+        # Start each node with its teleportation mass.
+        new_rank: Dict[str, float] = {
+            nid: (1.0 - damping) * reset.get(nid, 0.0) for nid in all_ids
+        }
 
-        for nid in all_ids:
-            # Contribution from neighbours.
-            neighbour_sum = 0.0
-            for src in all_ids:
-                neighbours = adj.get(src, [])
-                if not neighbours:
-                    continue
-                # Check if src has an edge to nid.
-                total_weight = sum(w for _, w in neighbours)
-                if total_weight < 1e-12:
-                    continue
-                for tgt, w in neighbours:
-                    if tgt == nid:
-                        neighbour_sum += rank[src] * (w / total_weight)
-
-            new_rank[nid] = damping * neighbour_sum + (1.0 - damping) * reset.get(nid, 0.0)
+        # Push rank along outgoing weighted edges.
+        for src, outs in transitions.items():
+            src_mass = damping * rank[src]
+            for tgt, prob in outs:
+                new_rank[tgt] += src_mass * prob
 
         # Check convergence (L1 norm of change).
         diff = sum(abs(new_rank[nid] - rank[nid]) for nid in all_ids)

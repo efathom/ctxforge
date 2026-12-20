@@ -24,7 +24,6 @@ dependencies = [
     "pydantic>=2.14.4",
     "python-dateutil>=3.0.0",
     "pyyaml>=6.0.4",
-    "aiofiles>=25.1.0",
     "python-dotenv>=1.2.4",
 ]
 
@@ -34,20 +33,29 @@ anthropic = ["anthropic>=2.14.0"]
 redis = ["redis>=8.1.0"]
 postgres = ["asyncpg>=0.32.0"]
 mysql = ["aiomysql>=0.3.2"]
+neo4j = ["neo4j>=5.0.0"]
 pinecone = ["pinecone-client>=6.0.0"]
 chromadb = ["chromadb>=1.5.9"]
 weaviate = ["weaviate-client>=4.24.1"]
 huggingface = ["sentence-transformers>=6.3.0"]
+http = ["httpx>=0.27.0", "aiohttp>=3.9.0"]
+langchain = ["langchain-core>=0.2.0"]
+fuzzy = ["rapidfuzz>=3.0.0"]
 all = [
     "openai>=3.59.0",
     "anthropic>=2.14.0",
     "redis>=8.1.0",
     "asyncpg>=0.32.0",
     "aiomysql>=0.3.2",
+    "neo4j>=5.0.0",
     "pinecone-client>=6.0.0",
     "chromadb>=1.5.9",
     "weaviate-client>=4.24.1",
     "sentence-transformers>=6.3.0",
+    "httpx>=0.27.0",
+    "aiohttp>=3.9.0",
+    "langchain-core>=0.2.0",
+    "rapidfuzz>=3.0.0",
 ]
 dev = [
     "pytest>=9.2.0",
@@ -135,12 +143,16 @@ target-version = "py310"
 extend-exclude = ["tests/plugin_fixtures"]
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "B"]
+select = ["E", "F", "I", "B", "RUF006", "ASYNC1", "DTZ005"]
 ignore = [
     "E501",   # line too long (handled by formatter)
     "E402",   # module-level import not at top (intentional lazy imports for optional deps)
     "B008",   # function call in default arg (common pattern in this codebase)
 ]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["DTZ005"]
+"examples/**" = ["DTZ005"]
 
 [tool.mypy]
 python_version = "3.10"
@@ -152,26 +164,14 @@ ignore_missing_imports = true
 check_untyped_defs = false
 warn_unused_ignores = false
 exclude = ["tests/", "examples/"]
-# High-signal checks (attr-defined, name-defined, abstract, func-returns-value)
-# remain enabled. The following are disabled because the codebase uses a
-# pervasively duck-typed / `Any`-heavy design where these produce low-signal
-# noise. Each is a candidate for follow-up hardening:
-#   - arg-type/assignment/call-arg/return-value: protocol variance + `Any`
-#   - union-attr: `Optional[X]` attribute access (loose Optional design)
-#   - misc: variance, "None not callable" false positives, lambda inference
-#   - var-annotated: missing type annotations on local variables
-#   - no-redef: deliberate variable reuse (e.g. graph/stores/neo4j.py)
-#   - override: async-generator vs coroutine protocol signatures
+# High-signal checks (attr-defined, name-defined, abstract, func-returns-value,
+# call-arg, no-redef, override, return-value, var-annotated) are enabled.
+# Remaining disabled codes are for duck-typed / Optional-heavy paths:
 disable_error_code = [
     "arg-type",
     "assignment",
-    "call-arg",
     "misc",
-    "no-redef",
-    "override",
-    "return-value",
     "union-attr",
-    "var-annotated",
 ]
 
 [tool.pytest.ini_options]

@@ -302,33 +302,83 @@ class Context(BaseModel):
 
         return "\n\n".join(parts)
     
-    def to_messages(self) -> List[Dict[str, str]]:
+    def to_messages(self) -> List[Dict[str, Any]]:
         """
         Convert context to generic chat message format.
         
         Returns a list of message dicts with 'role' and 'content' keys.
         Compatible with most LLM APIs.
         """
-        messages = []
+        import json as _json
+
+        messages: List[Dict[str, Any]] = []
         
         # System message
         system_content = self._build_system_content()
         if system_content:
             messages.append({"role": "system", "content": system_content})
         
-        # Conversation history
+        # Conversation history (track emitted tool_call IDs so role="tool"
+        # messages are only emitted when paired with a preceding tool_call).
+        pending_tool_call_ids: set[str] = set()
         for event in self.events:
-            if event.type.value == "user":
+            etype = event.type.value
+            if etype == "user":
                 messages.append({"role": "user", "content": event.content})
-            elif event.type.value == "agent":
+            elif etype == "agent":
                 messages.append({"role": "assistant", "content": event.content})
-            elif event.type.value == "tool_output":
-                # Include tool outputs in history
+            elif etype == "summary":
                 messages.append({
-                    "role": "tool",
-                    "content": event.content,
-                    "tool_call_id": event.metadata.custom.get("tool_call_id", ""),
+                    "role": "system",
+                    "content": f"Conversation Summary:\n{event.content}",
                 })
+            elif etype == "tool_call":
+                call_id = (
+                    event.metadata.custom.get("tool_call_id")
+                    or event.event_id
+                )
+                tool_name = event.metadata.tool_name or "tool"
+                tool_args = event.metadata.tool_args
+                args_str = (
+                    _json.dumps(tool_args)
+                    if isinstance(tool_args, dict)
+                    else str(tool_args or event.content or "{}")
+                )
+                pending_tool_call_ids.add(call_id)
+                messages.append({
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [
+                        {
+                            "id": call_id,
+                            "type": "function",
+                            "function": {
+                                "name": tool_name,
+                                "arguments": args_str,
+                            },
+                        }
+                    ],
+                })
+            elif etype == "tool_output":
+                call_id = (
+                    event.metadata.custom.get("tool_call_id")
+                    or event.parent_id
+                    or ""
+                )
+                if call_id and call_id in pending_tool_call_ids:
+                    pending_tool_call_ids.discard(call_id)
+                    messages.append({
+                        "role": "tool",
+                        "content": event.content,
+                        "tool_call_id": call_id,
+                    })
+                else:
+                    # Orphan tool output without a preceding tool_call would
+                    # be rejected by OpenAI/Anthropic; emit safely as assistant text.
+                    messages.append({
+                        "role": "assistant",
+                        "content": f"[Tool Output]: {event.content}",
+                    })
         
         # Current query
         if self.current_query:

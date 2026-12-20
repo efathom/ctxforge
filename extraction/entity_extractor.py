@@ -391,7 +391,7 @@ class EntityExtractor(BaseExtractor):
     
     def _extract_with_nlp(self, text: str) -> List[Entity]:
         """Extract entities using spaCy NLP."""
-        entities = []
+        entities: List[Entity] = []
         
         if not self._nlp:
             return entities

@@ -197,7 +197,7 @@ class OpenAILLMProvider(ILLMProvider):
             raw_response=resp.model_dump(),
         )
 
-    async def stream(
+    def stream(
         self,
         messages: List[ChatMessage],
         model: Optional[str] = None,

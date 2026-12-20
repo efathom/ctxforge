@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import logging
 from copy import deepcopy
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Dict, List, Optional
 
 from ctxforge.config.base import SkillInheritanceConfig
@@ -129,14 +129,14 @@ class SkillInheritanceService:
         graduated = deepcopy(source_skill)
         graduated.scope = to_scope
         graduated.scope_id = to_scope_id
-        graduated.updated_at = datetime.now()
+        graduated.updated_at = datetime.now(timezone.utc)
 
         # Preserve provenance: track where the skill originated
         if graduated.source_scope is None:
             graduated.source_scope = from_scope
             graduated.source_scope_id = from_scope_id
         graduated.promoted_from = from_scope.value
-        graduated.promoted_at = datetime.now()
+        graduated.promoted_at = datetime.now(timezone.utc)
 
         await self._store.save(graduated)
 

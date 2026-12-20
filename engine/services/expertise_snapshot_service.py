@@ -316,8 +316,8 @@ class FileBasedSnapshotStore(ExpertiseSnapshotStore):
         # Update latest pointer
         latest_path = os.path.join(expertise_dir, "latest.json")
         if self._use_symlinks:
-            # Use symlink
-            if os.path.exists(latest_path):
+            # Use lexists() so dangling symlinks are removed instead of raising FileExistsError
+            if os.path.lexists(latest_path):
                 os.remove(latest_path)
             os.symlink(os.path.basename(snapshot_path), latest_path)
         else:

@@ -8,6 +8,13 @@ import math
 from typing import List
 
 
+def clamp_unit(value: float, default: float = 0.0) -> float:
+    """Clamp a score into [0.0, 1.0], returning ``default`` for NaN."""
+    if math.isnan(value):
+        return default
+    return max(0.0, min(1.0, value))
+
+
 def cosine_similarity(a: List[float], b: List[float]) -> float:
     """
     Compute cosine similarity between two vectors.
@@ -28,8 +35,11 @@ def cosine_similarity(a: List[float], b: List[float]) -> float:
     
     if norm_a == 0 or norm_b == 0:
         return 0.0
-    
-    return dot_product / (norm_a * norm_b)
+
+    result = dot_product / (norm_a * norm_b)
+    if math.isnan(result) or math.isinf(result):
+        return 0.0
+    return result
 
 
 def euclidean_distance(a: List[float], b: List[float]) -> float:

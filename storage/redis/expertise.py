@@ -122,6 +122,7 @@ class RedisExpertiseStore(IExpertiseStore):
             "expertise_id": expertise.expertise_id,
             "name": expertise.name,
             "domain": expertise.domain,
+            "description": expertise.description,
             "version": expertise.version,
             "token_budget": expertise.token_budget,
             "next_item_id": expertise.next_item_id,
@@ -138,6 +139,7 @@ class RedisExpertiseStore(IExpertiseStore):
             expertise_id=obj["expertise_id"],
             name=obj["name"],
             domain=obj.get("domain"),
+            description=obj.get("description", ""),
             version=obj["version"],
             token_budget=obj["token_budget"],
             next_item_id=obj["next_item_id"],
@@ -172,6 +174,15 @@ class RedisExpertiseStore(IExpertiseStore):
             expertise_key = self._expertise_key(expertise.expertise_id)
             items_index_key = self._items_index_key(expertise.expertise_id)
             all_expertise_key = self._all_expertise_key()
+
+            # Detect previous domain so we can remove stale domain index entries
+            old_domain: Optional[str] = None
+            existing_raw = await client.get(expertise_key)
+            if existing_raw:
+                try:
+                    old_domain = json.loads(existing_raw).get("domain")
+                except Exception:
+                    old_domain = None
             
             async with client.pipeline() as pipe:
                 # Save expertise metadata
@@ -183,6 +194,13 @@ class RedisExpertiseStore(IExpertiseStore):
                     {expertise.expertise_id: expertise.updated_at.timestamp()},
                 )
                 
+                # Remove from previous domain index if domain changed or cleared
+                if old_domain and old_domain != expertise.domain:
+                    pipe.zrem(
+                        self._domain_index_key(old_domain),
+                        expertise.expertise_id,
+                    )
+
                 # Add to domain index if domain is set
                 if expertise.domain:
                     domain_key = self._domain_index_key(expertise.domain)

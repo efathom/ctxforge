@@ -69,6 +69,12 @@ class Neo4jGraphStore(IGraphStore):
         )
 
     @staticmethod
+    def _escape_lucene_query(query: str) -> str:
+        """Escape Lucene special characters so user input cannot break or inject fulltext queries."""
+        # Escape Lucene special operators/syntax characters
+        return re.sub(r'([+\-!(){}\[\]^"~*?:\\/]|&&|\|\|)', r"\\\1", query)
+
+    @staticmethod
     def _validate_cypher_identifier(value: str, field_name: str) -> str:
         """Validate a Cypher label/index identifier to prevent Cypher injection."""
         cleaned = (value or "").strip()
@@ -621,6 +627,18 @@ class Neo4jGraphStore(IGraphStore):
             row2 = await res2.single()
             n2 = int(row2.get("n") if row2 else 0)
 
+            # Delete communities for scope so stale community nodes do not leak
+            res3 = await session.run(
+                """
+                MATCH (c:`__Community__` {scope_id: $scope_id})
+                DETACH DELETE c
+                RETURN count(*) AS n
+                """,
+                scope_id=scope_id,
+            )
+            row3 = await res3.single()
+            n3 = int(row3.get("n") if row3 else 0)
+
             # Delete enhanced index for scope
             await session.run(
                 """
@@ -630,7 +648,7 @@ class Neo4jGraphStore(IGraphStore):
                 scope_id=scope_id,
             )
 
-            return n1 + n2
+            return n1 + n2 + n3
 
     async def save_enhanced_index(self, scope_id: str, index: EnhancedMemoryIndex) -> None:
         """Persist the enhanced memory index as a JSON property on a dedicated node."""
@@ -809,7 +827,12 @@ class Neo4jGraphStore(IGraphStore):
             as_of = self._dt(as_of) or datetime.now(timezone.utc)
 
         q = (query or "").strip().lower()
-        words = [w for w in re.split(r"[^a-z0-9_]+", q) if len(w) > 2]
+        # Keep short tokens (e.g., "ai", "go") and Unicode/CJK words rather than
+        # dropping everything <=2 ASCII chars.
+        words = [w for w in re.split(r"[^\w]+", q, flags=re.UNICODE) if w]
+        if q and not words:
+            words = [q]
+        lucene_q = self._escape_lucene_query(q) if q else ""
         limit = max(0, int(limit))
         node_ids = [x for x in (filters.node_ids or []) if x]
         edge_ids = [x for x in (filters.edge_ids or []) if x]
@@ -873,7 +896,7 @@ class Neo4jGraphStore(IGraphStore):
                             LIMIT $limit
                             """,
                             index_name=self._cfg.fulltext_entity_index_name,
-                            q=q,
+                            q=lucene_q,
                             scope_id=scope_id,
                             node_labels=node_labels,
                             node_ids=node_ids,
@@ -924,9 +947,9 @@ class Neo4jGraphStore(IGraphStore):
                     node_ids=node_ids,
                     limit=limit,
                 )
-                nodes: List[GraphNode] = []
+                fallback_nodes: List[GraphNode] = []
                 async for row in result:
-                    nodes.append(
+                    fallback_nodes.append(
                         GraphNode(
                             node_id=row.get("node_id"),
                             scope_id=scope_id,
@@ -937,7 +960,7 @@ class Neo4jGraphStore(IGraphStore):
                             name_embedding=list(row.get("name_embedding") or []) or None,
                         )
                     )
-                return GraphSearchResult(nodes=nodes)
+                return GraphSearchResult(nodes=fallback_nodes)
 
             edge_types = [self._sanitize_rel_type(x) for x in (filters.edge_types or [])]
             edge_types = [x for x in edge_types if x]
@@ -968,7 +991,7 @@ class Neo4jGraphStore(IGraphStore):
                         LIMIT $limit
                         """,
                         index_name=self._cfg.fulltext_edge_index_name,
-                        q=q,
+                        q=lucene_q,
                         scope_id=scope_id,
                         center_node_id=center_node_id,
                         edge_types=edge_types,
@@ -1038,12 +1061,12 @@ class Neo4jGraphStore(IGraphStore):
                 center_node_id=center_node_id,
                 limit=limit,
             )
-            edges: List[GraphEdge] = []
+            fallback_edges: List[GraphEdge] = []
             async for row in result:
                 raw_invalid = row.get("invalid_at")
                 invalid_at = None if self._is_far_future(raw_invalid) else self._to_py_datetime(raw_invalid)
                 valid_at = self._to_py_datetime(row.get("valid_at"))
-                edges.append(
+                fallback_edges.append(
                     GraphEdge(
                         edge_id=row.get("edge_id"),
                         scope_id=scope_id,
@@ -1057,6 +1080,6 @@ class Neo4jGraphStore(IGraphStore):
                         invalid_at=invalid_at,
                     )
                 )
-            return GraphSearchResult(edges=edges)
+            return GraphSearchResult(edges=fallback_edges)
 
 

@@ -221,7 +221,7 @@ class HybridExtractor(BaseExtractor):
             reverse=True,
         )
         
-        merged = []
+        merged: List[ExtractionCandidate] = []
         
         for candidate in sorted_candidates:
             # Check if similar candidate already exists

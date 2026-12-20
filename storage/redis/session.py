@@ -185,31 +185,48 @@ class RedisSessionStore(ISessionStore):
         limit: int = 10,
         offset: int = 0,
     ) -> List[Session]:
-        """List sessions for a user."""
+        """List live sessions for a user, pruning expired ZSET index entries."""
         await self.connect()
         client = self._manager.client
         user_sessions_key = self._user_sessions_key(user_id)
-        
-        # Get session IDs sorted by timestamp (descending)
-        session_ids = await client.zrevrange(
-            user_sessions_key,
-            offset,
-            offset + limit - 1,
-        )
-        
-        if not session_ids:
+
+        if limit <= 0:
             return []
-        
-        # Fetch all sessions
-        keys = [self._session_key(sid) for sid in session_ids]
-        data_list = await client.mget(keys)
-        
-        sessions = []
-        for data in data_list:
-            if data:
-                sessions.append(self._deserialize_session(data))
-        
-        return sessions
+
+        live_sessions: List[Session] = []
+        stale_ids: List[str] = []
+        target_needed = offset + limit
+        batch_size = max(limit, 50)
+        cursor_start = 0
+
+        while len(live_sessions) < target_needed:
+            batch_ids = await client.zrevrange(
+                user_sessions_key,
+                cursor_start,
+                cursor_start + batch_size - 1,
+            )
+            if not batch_ids:
+                break
+
+            keys = [self._session_key(sid) for sid in batch_ids]
+            data_list = await client.mget(keys)
+            for sid, data in zip(batch_ids, data_list, strict=False):
+                if data:
+                    live_sessions.append(self._deserialize_session(data))
+                else:
+                    stale_ids.append(sid)
+
+            if len(batch_ids) < batch_size:
+                break
+            cursor_start += batch_size
+
+        if stale_ids:
+            try:
+                await client.zrem(user_sessions_key, *stale_ids)
+            except Exception:
+                pass
+
+        return live_sessions[offset:offset + limit]
     
     async def clear(self) -> None:
         """Clear all sessions (for testing)."""

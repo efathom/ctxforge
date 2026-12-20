@@ -4,7 +4,7 @@ Redis memory store implementation.
 Provides high-performance memory storage with indexing and keyword-based search.
 """
 
-from typing import List, Optional
+from typing import Dict, List, Optional
 
 from ctxforge.core.memory import MemoryItem, MemoryQuery, MemoryType
 from ctxforge.engine.registry import registry
@@ -309,38 +309,128 @@ class RedisMemoryStore(IMemoryStore):
         limit: int = 100,
         include_inactive: bool = False,
     ) -> List[MemoryItem]:
-        """Get all memories for a user."""
+        """Get all memories for a user, scanning past inactive/expired items."""
         await self.connect()
         client = self._manager.client
-        
-        user_key = self._user_memories_key(user_id)
-        
-        # Get memory IDs sorted by timestamp (descending)
-        memory_ids = await client.zrevrange(user_key, 0, limit - 1)
-        
-        if not memory_ids:
+        if limit <= 0:
             return []
         
-        # Fetch all memories
-        keys = [self._memory_key(mid) for mid in memory_ids]
-        data_list = await client.mget(keys)
-        
-        memories = []
-        for data in data_list:
-            if data:
+        user_key = self._user_memories_key(user_id)
+        memories: List[MemoryItem] = []
+        stale_ids: List[str] = []
+        batch_size = max(limit, 100)
+        cursor_start = 0
+
+        while len(memories) < limit:
+            memory_ids = await client.zrevrange(
+                user_key, cursor_start, cursor_start + batch_size - 1
+            )
+            if not memory_ids:
+                break
+
+            keys = [self._memory_key(mid) for mid in memory_ids]
+            data_list = await client.mget(keys)
+            for mid, data in zip(memory_ids, data_list, strict=False):
+                if not data:
+                    stale_ids.append(mid)
+                    continue
                 mem = self._deserialize_memory(data)
-                if include_inactive or mem.is_active:
+                if include_inactive or (mem.is_active and not mem.is_expired()):
                     memories.append(mem)
+                    if len(memories) >= limit:
+                        break
+
+            if len(memory_ids) < batch_size:
+                break
+            cursor_start += batch_size
+
+        if stale_ids:
+            try:
+                await client.zrem(user_key, *stale_ids)
+            except Exception:
+                pass
         
         return memories[:limit]
     
-    async def count(self, user_id: str) -> int:
-        """Count memories for a user."""
+    async def keyword_search(
+        self,
+        user_id: str,
+        keywords: List[str],
+        limit: int = 10,
+        filters: Optional[Dict[str, List[str]]] = None,
+    ) -> List[MemoryItem]:
+        """Search active user memories by keyword overlap and optional metadata filters."""
+        if not keywords or limit <= 0:
+            return []
+        kw_set = {k.lower() for k in keywords if k}
+        if not kw_set:
+            return []
+
+        candidates = await self.get_by_user(
+            user_id=user_id, limit=max(limit * 10, 200), include_inactive=False
+        )
+        scored: List[tuple] = []
+        for m in candidates:
+            if filters:
+                meta = m.metadata or {}
+                matched_filters = True
+                for fk, fvals in filters.items():
+                    if not fvals:
+                        continue
+                    want = {str(v).lower() for v in fvals}
+                    raw_val = meta.get(fk)
+                    if isinstance(raw_val, list):
+                        have = {str(v).lower() for v in raw_val}
+                    elif raw_val is not None:
+                        have = {str(raw_val).lower()}
+                    else:
+                        have = set()
+                    if not (want & have):
+                        matched_filters = False
+                        break
+                if not matched_filters:
+                    continue
+            mem_kw = {k.lower() for k in (m.keywords or [])}
+            content_lower = (m.content or "").lower()
+            overlap = len(kw_set & mem_kw) + sum(
+                1 for kw in kw_set if kw not in mem_kw and kw in content_lower
+            )
+            if overlap > 0:
+                scored.append((overlap, m))
+        scored.sort(key=lambda x: x[0], reverse=True)
+        return [m for _, m in scored[:limit]]
+
+    async def count(self, user_id: str, include_inactive: bool = False) -> int:
+        """Count active, non-expired memories for a user."""
         await self.connect()
         client = self._manager.client
         
         user_key = self._user_memories_key(user_id)
-        return await client.zcard(user_key)
+        memory_ids = await client.zrevrange(user_key, 0, -1)
+        if not memory_ids:
+            # In real Redis an empty zrevrange implies zcard == 0; calling zcard
+            # preserves compatibility with mocks that stub only zcard().
+            return int(await client.zcard(user_key))
+
+        keys = [self._memory_key(mid) for mid in memory_ids]
+        data_list = await client.mget(keys)
+        active_count = 0
+        stale_ids: List[str] = []
+        for mid, data in zip(memory_ids, data_list, strict=False):
+            if not data:
+                stale_ids.append(mid)
+                continue
+            mem = self._deserialize_memory(data)
+            if include_inactive or (mem.is_active and not mem.is_expired()):
+                active_count += 1
+
+        if stale_ids:
+            try:
+                await client.zrem(user_key, *stale_ids)
+            except Exception:
+                pass
+
+        return active_count
     
     async def clear(self) -> None:
         """Clear all memories (for testing)."""

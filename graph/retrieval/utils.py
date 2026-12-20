@@ -59,7 +59,7 @@ def order_ids_by_score(scores: Dict[str, float], *, tie_breaker: Sequence[str] |
 
     def sort_key(item: Tuple[str, float]) -> Tuple[float, int]:
         _id, s = item
-        return (s, -tb_rank.get(_id, -10**9))
+        return (s, -tb_rank.get(_id, 10**9))
 
     ordered = sorted(scores.items(), key=sort_key, reverse=True)
     return [i for i, _ in ordered]

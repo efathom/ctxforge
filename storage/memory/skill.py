@@ -4,7 +4,7 @@ In-memory skill store implementation.
 Suitable for testing and single-instance deployments.
 """
 import asyncio
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from ctxforge.core.skill import (
@@ -46,7 +46,7 @@ class InMemorySkillStore:
         """Save a skill. Updates if name already exists in scope."""
         async with self._lock:
             key = (skill.name, skill.scope, skill.scope_id)
-            skill.updated_at = datetime.now()
+            skill.updated_at = datetime.now(timezone.utc)
             self._store[key] = skill
 
     async def get(
@@ -291,5 +291,5 @@ class InMemorySkillStore:
             if skill.effectiveness is None:
                 skill.effectiveness = {}
             skill.effectiveness.update(metrics)
-            skill.updated_at = datetime.now()
+            skill.updated_at = datetime.now(timezone.utc)
             return True

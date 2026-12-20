@@ -187,16 +187,20 @@ class TurnRecordingService:
         """
         # Memory extraction
         if self._cfg.extraction.enabled and self._extraction_enabled():
-            task = asyncio.create_task(self._run_extraction(session, user_input, assistant_response))
-            self._background_tasks.add(task)
-            task.add_done_callback(self._background_tasks.discard)
+            extract_task: asyncio.Task[Any] = asyncio.create_task(
+                self._run_extraction(session, user_input, assistant_response)
+            )
+            self._background_tasks.add(extract_task)
+            extract_task.add_done_callback(self._background_tasks.discard)
 
         # Async compaction
         compaction = self._get_compaction()
         if self._cfg.compaction.async_compaction and compaction is not None:
-            task = asyncio.create_task(compaction.run_async_compaction(session=session))
-            self._background_tasks.add(task)
-            task.add_done_callback(self._background_tasks.discard)
+            compact_task: asyncio.Task[Any] = asyncio.create_task(
+                compaction.run_async_compaction(session=session)
+            )
+            self._background_tasks.add(compact_task)
+            compact_task.add_done_callback(self._background_tasks.discard)
 
         # Graph ingestion
         graph = self._get_graph()

@@ -176,6 +176,23 @@ class PostgresExpertiseStore(IExpertiseStore):
         if self._owns_connection and self._conn_manager:
             await self._conn_manager.disconnect()
     
+    @staticmethod
+    def _parse_json_dict(raw: Any) -> Dict[str, Any]:
+        """Safely parse a JSONB column that asyncpg may return as str or dict."""
+        if not raw:
+            return {}
+        if isinstance(raw, str):
+            parsed = json.loads(raw)
+            return parsed if isinstance(parsed, dict) else {}
+        if isinstance(raw, dict):
+            return dict(raw)
+        return {}
+
+    async def _ensure_initialized(self) -> None:
+        """Auto-initialize owned connections on first CRUD call."""
+        if self._owns_connection and not self._initialized:
+            await self.initialize()
+
     async def save(self, expertise: Expertise) -> None:
         """
         Save or update an expertise knowledge base.
@@ -183,6 +200,7 @@ class PostgresExpertiseStore(IExpertiseStore):
         Uses upsert to handle both insert and update.
         Also syncs all items to the expertise_items table.
         """
+        await self._ensure_initialized()
         try:
             async with self._conn_manager.acquire() as conn:
                 async with conn.transaction():
@@ -257,6 +275,7 @@ class PostgresExpertiseStore(IExpertiseStore):
     
     async def load(self, expertise_id: str) -> Optional[Expertise]:
         """Load an expertise by ID."""
+        await self._ensure_initialized()
         try:
             async with self._conn_manager.acquire() as conn:
                 # Load expertise
@@ -330,6 +349,7 @@ class PostgresExpertiseStore(IExpertiseStore):
     
     async def delete(self, expertise_id: str) -> bool:
         """Delete an expertise knowledge base."""
+        await self._ensure_initialized()
         try:
             async with self._conn_manager.acquire() as conn:
                 result = await conn.execute(
@@ -348,6 +368,7 @@ class PostgresExpertiseStore(IExpertiseStore):
         offset: int = 0,
     ) -> List[Expertise]:
         """List expertise knowledge bases."""
+        await self._ensure_initialized()
         try:
             async with self._conn_manager.acquire() as conn:
                 if domain:
@@ -497,7 +518,7 @@ class PostgresExpertiseStore(IExpertiseStore):
                     source=row["source"],
                     is_active=row["is_active"],
                     embedding=list(row["embedding"]) if row["embedding"] else None,
-                    metadata=json.loads(row["metadata"]) if row["metadata"] else {},
+                    metadata=self._parse_json_dict(row["metadata"]),
                     created_at=row["created_at"],
                     updated_at=row["updated_at"],
                 )
@@ -535,7 +556,7 @@ class PostgresExpertiseStore(IExpertiseStore):
                         source=row["source"],
                         is_active=row["is_active"],
                         embedding=list(row["embedding"]) if row["embedding"] else None,
-                        metadata=json.loads(row["metadata"]) if row["metadata"] else {},
+                        metadata=self._parse_json_dict(row["metadata"]),
                         created_at=row["created_at"],
                         updated_at=row["updated_at"],
                     )
@@ -615,7 +636,7 @@ class PostgresExpertiseStore(IExpertiseStore):
                         source=row["source"],
                         is_active=row["is_active"],
                         embedding=list(row["embedding"]) if row["embedding"] else None,
-                        metadata=json.loads(row["metadata"]) if row["metadata"] else {},
+                        metadata=self._parse_json_dict(row["metadata"]),
                         created_at=row["created_at"],
                         updated_at=row["updated_at"],
                     )

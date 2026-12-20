@@ -390,7 +390,8 @@ class ExpertiseRetriever(IExpertiseRetriever, IContextRetriever[ExpertiseItem]):
         Apply reranking to results using the unified IContextReranker interface.
         """
         try:
-            return await self._reranker.rerank(query=query, results=results)
+            reranked: Any = await self._reranker.rerank(query=query, results=results)
+            return list(reranked)
         except Exception as e:
             logger.warning(
                 f"Expertise reranking failed (reranker={getattr(self._reranker, 'name', 'unknown')}): "
