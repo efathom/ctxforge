@@ -427,6 +427,25 @@ async def test_memory_update_service_blocks_cross_tenant_operations():
 
 @pytest.mark.asyncio
 async def test_weaviate_store_enforces_namespace_and_nin_filter(monkeypatch):
+    import sys
+    import types
+
+    class _FakeDataObject:
+        def __init__(self, *, uuid=None, properties=None, vector=None):
+            self.uuid = uuid
+            self.properties = properties
+            self.vector = vector
+
+    weaviate_mod = types.ModuleType("weaviate")
+    classes_mod = types.ModuleType("weaviate.classes")
+    data_mod = types.ModuleType("weaviate.classes.data")
+    data_mod.DataObject = _FakeDataObject  # type: ignore[attr-defined]
+    classes_mod.data = data_mod  # type: ignore[attr-defined]
+    weaviate_mod.classes = classes_mod  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "weaviate", weaviate_mod)
+    monkeypatch.setitem(sys.modules, "weaviate.classes", classes_mod)
+    monkeypatch.setitem(sys.modules, "weaviate.classes.data", data_mod)
+
     mock_collection = MagicMock()
     batch_ctx = MagicMock()
     mock_collection.batch.dynamic.return_value.__enter__.return_value = batch_ctx
