@@ -108,12 +108,19 @@ def _build_adjacency(
 
     adj: Dict[str, List[Tuple[str, float]]] = {nid: [] for nid in node_ids}
 
+    def _to_utc(dt: datetime) -> datetime:
+        if dt.tzinfo is None:
+            return dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc)
+
+    ref = _to_utc(as_of) if as_of is not None else datetime.now(timezone.utc)
+
     for edge in edges:
-        # Skip temporally invalid edges.
-        if edge.invalid_at is not None:
-            ref = as_of or datetime.now(timezone.utc).replace(tzinfo=None)
-            if edge.invalid_at <= ref:
-                continue
+        # Skip temporally invalid or future edges.
+        if edge.valid_at is not None and _to_utc(edge.valid_at) > ref:
+            continue
+        if edge.invalid_at is not None and _to_utc(edge.invalid_at) <= ref:
+            continue
 
         src, tgt = edge.source_node_id, edge.target_node_id
         if src not in node_ids or tgt not in node_ids:

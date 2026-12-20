@@ -8,7 +8,7 @@ from __future__ import annotations
 import json
 from typing import Dict, List, Optional
 
-from ctxforge.core.context import Context, ContextBuilder
+from ctxforge.core.context import Context, ContextBuilder, ContextSection
 from ctxforge.core.events import Event, EventType
 from ctxforge.core.expertise import ExpertiseItem
 from ctxforge.core.intent_note import IntentNote
@@ -252,84 +252,92 @@ class DefaultContextAssembler(IContextAssembler):
         
         # Sort sections by priority (lowest first for removal)
         sections = sorted(context.sections, key=lambda s: s.priority)
-        
-        current_tokens = context.estimate_total_tokens()
+
         sections_to_keep = list(context.sections)
         removed_sections: List[str] = []
         events_trimmed = 0
 
+        def _make_candidate(
+            kept_sections: List[ContextSection],
+            kept_events: List[Event],
+        ) -> Context:
+            meta = context.metadata.copy()
+            meta["budget_trimmed_removed_sections"] = list(removed_sections)
+            return Context(
+                session_id=context.session_id,
+                user_id=context.user_id,
+                sections=list(kept_sections),
+                memories=list(context.memories),
+                events=list(kept_events),
+                system_instructions=context.system_instructions,
+                current_query=context.current_query,
+                total_token_budget=context.total_token_budget,
+                reserved_output_tokens=context.reserved_output_tokens,
+                metadata=meta,
+                expertise_items=list(context.expertise_items),
+                expertise_items_used=list(context.expertise_items_used),
+                expertise_id=context.expertise_id,
+            )
+
         if self._tokenizer is not None:
             svc = ContextWindowService(tokenizer=self._tokenizer)
-            available_budget = max(0, int(budget) - int(context.reserved_output_tokens))
+            target_budget = max(0, int(budget) - int(context.reserved_output_tokens))
             current_tokens = svc.count_total_input_tokens(context)
+        else:
+            svc = None
+            target_budget = int(budget)
+            current_tokens = context.estimate_total_tokens()
+
+        tmp_events = list(context.events)
 
         for section in sections:
-            if self._tokenizer is not None:
-                if current_tokens <= available_budget:
-                    break
-            else:
-                if current_tokens <= budget:
-                    break
-            
+            if current_tokens <= target_budget:
+                break
+
             # Don't remove required sections unless necessary
-            if self._tokenizer is not None:
-                if section.is_required and current_tokens <= int(available_budget * 1.5):
-                    continue
-            else:
-                if section.is_required and current_tokens <= budget * 1.5:
-                    continue
-            
+            if section.is_required and current_tokens <= int(target_budget * 1.5):
+                continue
+
             sections_to_keep.remove(section)
             removed_sections.append(section.name)
+            if section.name == "conversation_history" and self._tokenizer is None:
+                tmp_events = []
 
-            if self._tokenizer is not None:
-                tmp_ctx = context.model_copy(deep=True)
-                tmp_ctx.sections = list(sections_to_keep)
-                current_tokens = svc.count_total_input_tokens(tmp_ctx)
-            else:
-                section_tokens = estimate_tokens_simple(section.content)
-                current_tokens -= section_tokens
+            tmp_ctx = _make_candidate(sections_to_keep, tmp_events)
+            current_tokens = (
+                svc.count_total_input_tokens(tmp_ctx)
+                if svc is not None
+                else tmp_ctx.estimate_total_tokens()
+            )
 
-        # If still over budget and tokenizer is available, trim history events oldest-first.
-        tmp_events = context.events
-        if self._tokenizer is not None:
-            tmp_ctx = context.model_copy(deep=True)
-            tmp_ctx.sections = list(sections_to_keep)
-            while tmp_ctx.events and current_tokens > available_budget:
-                tmp_ctx.events = tmp_ctx.events[1:]
+        # If still over budget, trim history events oldest-first.
+        if tmp_events and current_tokens > target_budget:
+            while tmp_events and current_tokens > target_budget:
+                tmp_events = tmp_events[1:]
                 events_trimmed += 1
-                current_tokens = svc.count_total_input_tokens(tmp_ctx)
-            tmp_events = tmp_ctx.events
-        
-        # Rebuild context with remaining sections
-        new_context = Context(
-            session_id=context.session_id,
-            user_id=context.user_id,
-            sections=sections_to_keep,
-            memories=context.memories,
-            events=tmp_events,
-            system_instructions=context.system_instructions,
-            current_query=context.current_query,
-            total_token_budget=context.total_token_budget,
-            reserved_output_tokens=context.reserved_output_tokens,
-            metadata=context.metadata.copy(),
-            expertise_items=context.expertise_items,
-            expertise_items_used=context.expertise_items_used,
-            expertise_id=context.expertise_id,
-        )
+                tmp_ctx = _make_candidate(sections_to_keep, tmp_events)
+                current_tokens = (
+                    svc.count_total_input_tokens(tmp_ctx)
+                    if svc is not None
+                    else tmp_ctx.estimate_total_tokens()
+                )
+
+        # Rebuild context with remaining sections & synced typed fields
+        new_context = _make_candidate(sections_to_keep, tmp_events)
         new_context.metadata["budget_trimmed"] = True
         new_context.metadata["budget_trimmed_removed_sections"] = removed_sections
         if events_trimmed:
             new_context.metadata["budget_trimmed_events_removed"] = events_trimmed
 
-        if self._tokenizer is not None:
+        if svc is not None:
             after = svc.build_overview(new_context, total_budget=budget)
             new_context.metadata["token_breakdown"] = svc.overview_to_metadata(after)
             new_context.metadata["original_tokens"] = before.total_input_tokens
             new_context.metadata["trimmed_tokens"] = after.total_input_tokens
         else:
             new_context.metadata["original_tokens"] = context.estimate_total_tokens()
-        
+            new_context.metadata["trimmed_tokens"] = current_tokens
+
         return new_context
     
     def _format_memories(self, memories: List[MemoryItem]) -> str:

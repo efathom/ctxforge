@@ -181,8 +181,13 @@ class KeywordFilter(IContentFilter):
         
         for category, keywords in self._keywords.items():
             for keyword in keywords:
-                # Check for word boundary match
-                pattern = r'\b' + re.escape(keyword) + r'\b'
+                if not keyword:
+                    continue
+                # Apply word boundaries only on sides that start/end with word chars
+                # so non-word keywords (e.g. '<script>', '$exploit') match properly.
+                prefix = r"\b" if (keyword[0].isalnum() or keyword[0] == "_") else ""
+                suffix = r"\b" if (keyword[-1].isalnum() or keyword[-1] == "_") else ""
+                pattern = prefix + re.escape(keyword) + suffix
                 if re.search(pattern, check_text, re.IGNORECASE if not self._case_sensitive else 0):
                     matched_categories.add(category)
                     matched_keywords.append(keyword)

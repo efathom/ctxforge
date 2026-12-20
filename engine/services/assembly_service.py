@@ -80,17 +80,26 @@ class AssemblyService:
                 system_instructions=system_instructions,
                 token_budget=token_budget,
             )
-            if not include_history:
+            if not include_history or max_history_events == 0:
                 context.events = []
-            elif max_history_events >= 0:
+            elif max_history_events > 0:
                 context.events = context.events[-max_history_events:]
 
         # Replace memory section with synthesized narrative if available
         if synthesized_memory_context is not None:
+            replaced = False
             for section in context.sections:
                 if section.name == "memories":
                     section.content = synthesized_memory_context
+                    replaced = True
                     break
+            if not replaced:
+                context.add_section(
+                    name="memories",
+                    content=synthesized_memory_context,
+                    priority=80,
+                    is_required=False,
+                )
             context.metadata["memory_synthesized"] = True
 
         if graph_section:

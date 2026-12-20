@@ -301,21 +301,31 @@ class ChromaDBStore(IVectorStore):
         
         collection = await self._get_collection(namespace)
         
-        # Prepare data for ChromaDB
+        # Prepare data for ChromaDB (keep documents aligned 1:1 with ids; avoid empty metadata dicts)
         ids = [v.id for v in vectors]
         embeddings = [v.embedding for v in vectors]
-        metadatas = [v.metadata or {} for v in vectors]
-        documents = [v.content for v in vectors if v.content]
+        has_any_metadata = any(bool(v.metadata) for v in vectors)
+        metadatas = (
+            [v.metadata if v.metadata else {"_empty": True} for v in vectors]
+            if has_any_metadata
+            else None
+        )
+        has_any_document = any(v.content is not None for v in vectors)
+        documents = (
+            [v.content if v.content is not None else "" for v in vectors]
+            if has_any_document
+            else None
+        )
         
         # Batch upsert
-        loop = asyncio.get_event_loop()
+        loop = asyncio.get_running_loop()
         batch_size = self._config.batch_size
         
         for i in range(0, len(ids), batch_size):
             batch_ids = ids[i:i + batch_size]
             batch_embeddings = embeddings[i:i + batch_size]
-            batch_metadatas = metadatas[i:i + batch_size]
-            batch_documents = documents[i:i + batch_size] if documents else None
+            batch_metadatas = metadatas[i:i + batch_size] if metadatas is not None else None
+            batch_documents = documents[i:i + batch_size] if documents is not None else None
             
             await loop.run_in_executor(
                 None,
@@ -324,7 +334,7 @@ class ChromaDBStore(IVectorStore):
                     ids=batch_ids,
                     embeddings=batch_embeddings,
                     metadatas=batch_metadatas,
-                    documents=batch_documents if batch_documents else None,
+                    documents=batch_documents,
                 ),
             )
         
@@ -485,9 +495,16 @@ class ChromaDBStore(IVectorStore):
         
         # Convert to VectorRecords
         records = {}
+        raw_embeddings = result.get("embeddings")
+        has_embeddings = raw_embeddings is not None and len(raw_embeddings) > 0
         if result["ids"]:
             for i, vec_id in enumerate(result["ids"]):
-                embedding = result["embeddings"][i] if result.get("embeddings") else []
+                raw_emb = raw_embeddings[i] if has_embeddings else None
+                embedding = (
+                    raw_emb.tolist()
+                    if hasattr(raw_emb, "tolist")
+                    else (list(raw_emb) if raw_emb is not None else [])
+                )
                 metadata = result["metadatas"][i] if result.get("metadatas") else {}
                 content = result["documents"][i] if result.get("documents") else None
                 

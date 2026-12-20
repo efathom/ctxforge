@@ -11,7 +11,11 @@ from ctxforge.core.exceptions import ConcurrencyError, StorageError
 from ctxforge.core.session import Session
 from ctxforge.engine.registry import registry
 from ctxforge.protocols.storage import ISessionStore
-from ctxforge.storage.connection import MySQLConfig, MySQLConnectionManager
+from ctxforge.storage.connection import (
+    MySQLConfig,
+    MySQLConnectionManager,
+    validate_sql_identifier,
+)
 
 # SQL statements for table creation
 CREATE_SESSIONS_TABLE = """
@@ -19,7 +23,7 @@ CREATE TABLE IF NOT EXISTS {table_name} (
     session_id VARCHAR(255) PRIMARY KEY,
     user_id VARCHAR(255) NOT NULL,
     version INT NOT NULL DEFAULT 1,
-    state VARCHAR(50) NOT NULL DEFAULT 'active',
+    state TEXT NOT NULL,
     data JSON NOT NULL,
     created_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
     updated_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
@@ -63,6 +67,7 @@ class MySQLSessionStore(ISessionStore):
             connection_manager: Optional pre-existing connection manager
         """
         self.config = config or MySQLConfig()
+        validate_sql_identifier(self.config.sessions_table, "sessions_table")
         self._manager = connection_manager or MySQLConnectionManager(self.config)
         self._owns_connection = connection_manager is None
         self._initialized = False
@@ -142,37 +147,74 @@ class MySQLSessionStore(ISessionStore):
                 actual_version=current_version,
             )
         
-        # Increment version
-        session.increment_version()
-        
-        # Upsert the session using ON DUPLICATE KEY UPDATE
-        upsert_query = f"""
-            INSERT INTO {self.config.sessions_table}
-            (session_id, user_id, version, state, data, created_at, updated_at)
-            VALUES (%s, %s, %s, %s, %s, %s, %s)
-            ON DUPLICATE KEY UPDATE
-                user_id = VALUES(user_id),
-                version = VALUES(version),
-                state = VALUES(state),
-                data = VALUES(data),
-                updated_at = VALUES(updated_at)
-        """
+        # Prepare incremented copy without mutating caller's session before persistence succeeds
+        candidate = session.model_copy(deep=True)
+        candidate.increment_version()
+        state_json = json.dumps(candidate.state.model_dump())
+        data_json = json.dumps(self._serialize_session(candidate))
         
         try:
-            await self._manager.execute(
-                upsert_query,
-                (
-                    session.session_id,
-                    session.user_id,
-                    session.version,
-                    json.dumps(session.state.model_dump()),
-                    json.dumps(self._serialize_session(session)),
-                    session.created_at,
-                    session.updated_at,
-                ),
-            )
+            if current_version is not None:
+                update_query = f"""
+                    UPDATE {self.config.sessions_table}
+                    SET user_id = %s,
+                        version = %s,
+                        state = %s,
+                        data = %s,
+                        updated_at = %s
+                    WHERE session_id = %s AND version < %s
+                """
+                affected = await self._manager.execute(
+                    update_query,
+                    (
+                        candidate.user_id,
+                        candidate.version,
+                        state_json,
+                        data_json,
+                        candidate.updated_at,
+                        candidate.session_id,
+                        candidate.version,
+                    ),
+                )
+                if isinstance(affected, int) and affected == 0:
+                    raise ConcurrencyError(
+                        "Session was modified by another process during save",
+                        session_id=session.session_id,
+                        expected_version=session.version,
+                        actual_version=candidate.version,
+                    )
+            else:
+                insert_query = f"""
+                    INSERT INTO {self.config.sessions_table}
+                    (session_id, user_id, version, state, data, created_at, updated_at)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s)
+                """
+                await self._manager.execute(
+                    insert_query,
+                    (
+                        candidate.session_id,
+                        candidate.user_id,
+                        candidate.version,
+                        state_json,
+                        data_json,
+                        candidate.created_at,
+                        candidate.updated_at,
+                    ),
+                )
+        except ConcurrencyError:
+            raise
         except Exception as e:
+            if "duplicate entry" in str(e).lower():
+                raise ConcurrencyError(
+                    "Session was created concurrently by another process",
+                    session_id=session.session_id,
+                    expected_version=session.version,
+                    actual_version=candidate.version,
+                ) from e
             raise StorageError(f"Failed to save session: {e}") from e
+
+        session.version = candidate.version
+        session.updated_at = candidate.updated_at
     
     async def delete(self, session_id: str) -> bool:
         """Delete a session."""

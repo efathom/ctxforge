@@ -10,9 +10,11 @@ import asyncio
 import logging
 import os
 import shlex
+import signal
 import tempfile
 import time
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional
 
 logger = logging.getLogger(__name__)
@@ -159,8 +161,26 @@ class ScriptRunner:
                     note=f"dangerous pattern: {reason}",
                 )
 
+        # Validate script name to prevent path traversal outside cwd
+        if not name or "\x00" in name or os.path.isabs(name):
+            return ScriptExecutionResult(
+                script_name=name,
+                status="skipped",
+                command="",
+                note=f"unsafe script path: {name!r}",
+            )
+        cwd_resolved = Path(cwd).resolve()
+        candidate_path = (cwd_resolved / name).resolve()
+        if not candidate_path.is_relative_to(cwd_resolved) or candidate_path == cwd_resolved:
+            return ScriptExecutionResult(
+                script_name=name,
+                status="skipped",
+                command="",
+                note=f"script path escapes working directory: {name!r}",
+            )
+
         # Write script to disk
-        script_path = os.path.join(cwd, name)
+        script_path = str(candidate_path)
         os.makedirs(os.path.dirname(script_path), exist_ok=True)
         with open(script_path, "w", encoding="utf-8") as f:
             f.write(content)
@@ -311,12 +331,12 @@ class ScriptRunner:
         if script_idx is None:
             return None
 
+        # Reject arbitrary interpreter flags (e.g. -c, -m) before the script path
+        if python_prefix and script_idx != 1:
+            return None
+
         tokens[script_idx] = rel_path
-
-        if not python_prefix:
-            tokens = [self._config.python_bin] + tokens[script_idx:]
-
-        return tokens
+        return [self._config.python_bin, rel_path] + tokens[script_idx + 1:]
 
     # ------------------------------------------------------------------
     # Token analysis helpers
@@ -388,10 +408,27 @@ class ScriptRunner:
     # Execution
     # ------------------------------------------------------------------
 
+    @staticmethod
+    def _build_safe_env() -> Dict[str, str]:
+        """Build a minimal subprocess environment without host secrets."""
+        allowlist = (
+            "PATH",
+            "LANG",
+            "LC_ALL",
+            "LC_CTYPE",
+            "TERM",
+            "TMPDIR",
+            "TEMP",
+            "TMP",
+            "SYSTEMROOT",
+            "PATHEXT",
+        )
+        return {k: v for k, v in os.environ.items() if k in allowlist}
+
     async def _execute(
         self, cwd: str, command: List[str],
     ) -> Dict[str, Any]:
-        """Run a command via asyncio subprocess with timeout."""
+        """Run a command via asyncio subprocess with timeout and sanitized env."""
         command_str = shlex.join(command)
         start = time.time()
 
@@ -399,8 +436,10 @@ class ScriptRunner:
             proc = await asyncio.create_subprocess_exec(
                 *command,
                 cwd=cwd,
+                env=self._build_safe_env(),
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
+                start_new_session=True,
             )
             try:
                 stdout_bytes, stderr_bytes = await asyncio.wait_for(
@@ -408,7 +447,13 @@ class ScriptRunner:
                     timeout=self._config.timeout_sec,
                 )
             except asyncio.TimeoutError:
-                proc.kill()
+                try:
+                    if hasattr(os, "killpg") and proc.pid is not None:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    else:
+                        proc.kill()
+                except ProcessLookupError:
+                    pass
                 await proc.wait()
                 duration = time.time() - start
                 return {

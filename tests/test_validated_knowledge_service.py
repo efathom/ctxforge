@@ -50,7 +50,7 @@ class TestValidatedKnowledgeService:
     def mock_memory_indexer(self):
         """Create a mock memory indexer."""
         indexer = AsyncMock()
-        indexer.index.return_value = None
+        indexer.index_item.return_value = None
         return indexer
     
     @pytest.fixture
@@ -196,7 +196,7 @@ class TestValidatedKnowledgeService:
             content="Indexed memory",
         )
         
-        mock_memory_indexer.index.assert_called_once()
+        mock_memory_indexer.index_item.assert_called_once()
     
     @pytest.mark.asyncio
     async def test_save_validated_entry_to_expertise(self, service):

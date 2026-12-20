@@ -233,6 +233,7 @@ class WeaviateStore(IVectorStore):
                     properties=[
                         Property(name="content", data_type=DataType.TEXT),
                         Property(name="memory_id", data_type=DataType.TEXT),
+                        Property(name="namespace", data_type=DataType.TEXT),
                         Property(name="user_id", data_type=DataType.TEXT),
                         Property(name="memory_type", data_type=DataType.TEXT),
                         Property(name="created_at", data_type=DataType.DATE),
@@ -288,12 +289,15 @@ class WeaviateStore(IVectorStore):
 
         from weaviate.classes.data import DataObject
         
+        tenant = self._get_tenant(namespace)
+
         # Prepare data objects
         data_objects = []
         for vec in vectors:
             properties = {
                 "content": vec.content or "",
                 "memory_id": vec.id,
+                "namespace": tenant or "",
                 "metadata_json": json.dumps(vec.metadata) if vec.metadata else "{}",
             }
             # Add any additional metadata as properties
@@ -307,21 +311,23 @@ class WeaviateStore(IVectorStore):
                 vector=vec.embedding,
             ))
         
-        # Batch insert
+        # Batch insert (off the event loop)
+        loop = asyncio.get_running_loop()
         batch_size = self._config.batch_size
         upserted = 0
-        
-        for i in range(0, len(data_objects), batch_size):
-            batch = data_objects[i:i + batch_size]
-            
+
+        def _insert_batch(batch_objs: List[Any]) -> None:
             with self._collection.batch.dynamic() as batch_inserter:
-                for obj in batch:
+                for obj in batch_objs:
                     batch_inserter.add_object(
                         properties=obj.properties,
                         uuid=obj.uuid,
                         vector=obj.vector,
                     )
-            
+        
+        for i in range(0, len(data_objects), batch_size):
+            batch = data_objects[i:i + batch_size]
+            await loop.run_in_executor(None, _insert_batch, batch)
             upserted += len(batch)
         
         return upserted
@@ -366,8 +372,12 @@ class WeaviateStore(IVectorStore):
         
         loop = asyncio.get_event_loop()
         
-        # Build filter if provided
-        weaviate_filter = self._build_filter(filters) if filters else None
+        # Build filter if provided (enforce namespace isolation when configured)
+        effective_filters = list(filters or [])
+        tenant = self._get_tenant(namespace)
+        if tenant:
+            effective_filters.append(QueryFilter(field="namespace", operator="eq", value=tenant))
+        weaviate_filter = self._build_filter(effective_filters) if effective_filters else None
         
         # Configure what to return
         return_metadata = MetadataQuery(
@@ -446,7 +456,15 @@ class WeaviateStore(IVectorStore):
                 weaviate_filters.append(prop_filter.like(f"*{f.value}*"))
             elif f.operator == "in":
                 weaviate_filters.append(prop_filter.contains_any(f.value))
+            elif f.operator == "nin":
+                vals = f.value if isinstance(f.value, (list, tuple, set)) else [f.value]
+                for v in vals:
+                    weaviate_filters.append(prop_filter.not_equal(v))
+            else:
+                raise VectorStoreError(f"Unsupported Weaviate filter operator: {f.operator!r}")
         
+        if not weaviate_filters:
+            return None
         if len(weaviate_filters) == 1:
             return weaviate_filters[0]
         
@@ -522,7 +540,8 @@ class WeaviateStore(IVectorStore):
         
         import json
         
-        loop = asyncio.get_event_loop()
+        loop = asyncio.get_running_loop()
+        tenant = self._get_tenant(namespace)
         records = {}
         
         for vec_id in ids:
@@ -537,6 +556,8 @@ class WeaviateStore(IVectorStore):
                     )
                     
                     if obj:
+                        if tenant and obj.properties.get("namespace") != tenant:
+                            continue
                         metadata = {}
                         if obj.properties.get("metadata_json"):
                             try:
@@ -575,12 +596,23 @@ class WeaviateStore(IVectorStore):
         if not ids:
             return 0
         
-        loop = asyncio.get_event_loop()
+        loop = asyncio.get_running_loop()
+        tenant = self._get_tenant(namespace)
         deleted = 0
         
         for vec_id in ids:
             try:
                 if self._is_valid_uuid(vec_id):
+                    if tenant:
+                        obj = await loop.run_in_executor(
+                            None,
+                            lambda vid=vec_id: self._collection.query.fetch_object_by_id(
+                                uuid=vid,
+                                include_vector=False,
+                            ),
+                        )
+                        if not obj or obj.properties.get("namespace") != tenant:
+                            continue
                     success = await loop.run_in_executor(
                         None,
                         lambda vid=vec_id: self._collection.data.delete_by_id(uuid=vid)
@@ -612,9 +644,13 @@ class WeaviateStore(IVectorStore):
         if not filters:
             return 0
         
-        weaviate_filter = self._build_filter(filters)
+        effective_filters = list(filters)
+        tenant = self._get_tenant(namespace)
+        if tenant:
+            effective_filters.append(QueryFilter(field="namespace", operator="eq", value=tenant))
+        weaviate_filter = self._build_filter(effective_filters)
         
-        loop = asyncio.get_event_loop()
+        loop = asyncio.get_running_loop()
         
         # Get count before
         count_before = await self.count(namespace=namespace)
@@ -635,10 +671,7 @@ class WeaviateStore(IVectorStore):
         namespace: str,
     ) -> bool:
         """
-        Delete all vectors for a tenant.
-        
-        Note: In Weaviate, this requires multi-tenancy to be enabled.
-        For non-tenant setups, this will fail.
+        Delete all vectors for a namespace/tenant.
         
         Args:
             namespace: The namespace (tenant) to delete
@@ -648,14 +681,15 @@ class WeaviateStore(IVectorStore):
         """
         self._ensure_initialized()
         
-        # For multi-tenant setups, we would delete the tenant
-        # For now, we can delete all objects (not recommended for production)
-        loop = asyncio.get_event_loop()
+        loop = asyncio.get_running_loop()
         
         try:
+            ns_filter = self._build_filter(
+                [QueryFilter(field="namespace", operator="eq", value=namespace)]
+            )
             await loop.run_in_executor(
                 None,
-                lambda: self._client.collections.delete(f"{self._config.class_name}_{namespace}")
+                lambda: self._collection.data.delete_many(where=ns_filter),
             )
             return True
         except Exception:
@@ -706,9 +740,13 @@ class WeaviateStore(IVectorStore):
         """
         self._ensure_initialized()
         
-        loop = asyncio.get_event_loop()
+        loop = asyncio.get_running_loop()
         
-        weaviate_filter = self._build_filter(filters) if filters else None
+        effective_filters = list(filters or [])
+        tenant = self._get_tenant(namespace)
+        if tenant:
+            effective_filters.append(QueryFilter(field="namespace", operator="eq", value=tenant))
+        weaviate_filter = self._build_filter(effective_filters) if effective_filters else None
         
         result = await loop.run_in_executor(
             None,

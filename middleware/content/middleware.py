@@ -2,6 +2,7 @@
 Content Filter Middleware implementation.
 """
 
+import re
 from typing import Optional
 
 from ctxforge.middleware.base import BaseMiddleware, StopChainException
@@ -52,7 +53,7 @@ class ContentFilterMiddleware(BaseMiddleware):
             redact_on_match: Redact matched content
             enabled: Whether middleware is enabled
         """
-        super().__init__(enabled)
+        super().__init__(enabled, fail_closed=stop_on_block)
         
         self._filter = filter or KeywordFilter()
         self._filter_input = filter_input
@@ -102,8 +103,8 @@ class ContentFilterMiddleware(BaseMiddleware):
                 
                 combined_result = combined_result.merge(input_result)
                 
-                # Redact if configured
-                if self._redact_on_match:
+                # Redact if configured or if filter action explicitly requests REDACT
+                if self._redact_on_match or input_result.action == FilterAction.REDACT:
                     context.processed_input = self._redact_matches(
                         context.processed_input,
                         input_result.matches,
@@ -124,7 +125,7 @@ class ContentFilterMiddleware(BaseMiddleware):
                 
                 combined_result = combined_result.merge(response_result)
                 
-                if self._redact_on_match:
+                if self._redact_on_match or response_result.action == FilterAction.REDACT:
                     context.processed_response = self._redact_matches(
                         context.processed_response,
                         response_result.matches,
@@ -146,17 +147,21 @@ class ContentFilterMiddleware(BaseMiddleware):
     
     def _redact_matches(self, text: str, matches: list) -> str:
         """
-        Redact matched content from text.
-        
-        Args:
-            text: Original text
-            matches: Matched strings to redact
-            
-        Returns:
-            Text with matches redacted
+        Redact matched content from text (case-insensitive, single-pass regex).
         """
-        result = text
-        for match in matches:
-            result = result.replace(match, "[REDACTED]")
-        return result
+        unique_matches = sorted(
+            {m for m in matches if isinstance(m, str) and m},
+            key=len,
+            reverse=True,
+        )
+        if not unique_matches:
+            return text
+        patterns = []
+        for m in unique_matches:
+            escaped = re.escape(m)
+            prefix = r"\b" if (m[0].isalnum() or m[0] == "_") else ""
+            suffix = r"\b" if (m[-1].isalnum() or m[-1] == "_") else ""
+            patterns.append(f"{prefix}{escaped}{suffix}")
+        combined = re.compile("|".join(patterns), re.IGNORECASE)
+        return combined.sub("[REDACTED]", text)
 

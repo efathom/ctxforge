@@ -4,8 +4,20 @@ Connection utilities for storage backends.
 Provides connection pool management for Redis, PostgreSQL, and MySQL.
 """
 
+import re
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
+from urllib.parse import quote_plus
+
+_SQL_IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+def validate_sql_identifier(name: str, field_name: str = "table_name") -> str:
+    """Validate a SQL table/identifier name to prevent SQL injection."""
+    cleaned = (name or "").strip()
+    if not cleaned or not _SQL_IDENTIFIER_RE.fullmatch(cleaned):
+        raise ValueError(f"Invalid SQL identifier for {field_name}: {name!r}")
+    return cleaned
 
 
 @dataclass
@@ -66,9 +78,10 @@ class PostgresConfig:
     def get_dsn(self) -> str:
         """Get PostgreSQL DSN string."""
         ssl_mode = "require" if self.ssl else "prefer"
-        password_part = f":{self.password}" if self.password else ""
+        user_part = quote_plus(self.user)
+        password_part = f":{quote_plus(self.password)}" if self.password else ""
         return (
-            f"postgresql://{self.user}{password_part}@"
+            f"postgresql://{user_part}{password_part}@"
             f"{self.host}:{self.port}/{self.database}?sslmode={ssl_mode}"
         )
     
@@ -113,15 +126,26 @@ class RedisConnectionManager:
                 "redis package required. Install with: pip install redis[hiredis]"
             ) from None
         
-        self._pool = redis.ConnectionPool(
+        pool = redis.ConnectionPool(
             max_connections=self.config.max_connections,
             **self.config.get_connection_kwargs()
         )
-        client = redis.Redis(connection_pool=self._pool)
+        client = redis.Redis(connection_pool=pool)
+        try:
+            # Test connection before exposing connected state
+            await client.ping()
+        except Exception:
+            try:
+                await client.aclose()
+            except Exception:
+                pass
+            try:
+                await pool.disconnect()
+            except Exception:
+                pass
+            raise
+        self._pool = pool
         self._client = client
-        
-        # Test connection
-        await client.ping()
     
     async def disconnect(self) -> None:
         """Close the connection pool."""
@@ -262,7 +286,7 @@ class MySQLConfig:
     
     def get_connection_kwargs(self) -> Dict[str, Any]:
         """Get kwargs for aiomysql connection."""
-        return {
+        kwargs: Dict[str, Any] = {
             "host": self.host,
             "port": self.port,
             "db": self.database,
@@ -272,6 +296,11 @@ class MySQLConfig:
             "autocommit": self.autocommit,
             "connect_timeout": int(self.connect_timeout),
         }
+        if self.ssl:
+            import ssl as _ssl
+
+            kwargs["ssl"] = _ssl.create_default_context()
+        return kwargs
 
 
 class MySQLConnectionManager:

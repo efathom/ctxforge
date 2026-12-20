@@ -2,6 +2,7 @@
 Audit Middleware implementation.
 """
 
+import logging
 import time
 from typing import Callable, List, Optional, Set
 
@@ -12,6 +13,8 @@ from ctxforge.middleware.audit.store import (
 )
 from ctxforge.middleware.base import BaseMiddleware
 from ctxforge.middleware.protocol import MiddlewareContext, NextFunction
+
+logger = logging.getLogger(__name__)
 
 
 class AuditMiddleware(BaseMiddleware):
@@ -104,7 +107,11 @@ class AuditMiddleware(BaseMiddleware):
             success = False
             error_msg = str(e)
             duration_ms = (time.time() - start_time) * 1000
-            await self._log_event(context, duration_ms, success, error_msg)
+            try:
+                await self._log_event(context, duration_ms, success, error_msg)
+            except Exception as log_err:
+                # Never allow audit logging failure to mask StopChainException or downstream errors
+                logger.warning("AuditMiddleware failed to log error event: %s", log_err)
             raise
     
     async def _log_event(

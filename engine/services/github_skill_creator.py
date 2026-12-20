@@ -10,6 +10,7 @@ import logging
 import os
 import re
 from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import quote, urlparse
 
 from ctxforge.core.skill import Skill, SkillContent, SkillScope
 from ctxforge.engine.prompts.github_skill import (
@@ -75,9 +76,8 @@ class GitHubSkillCreator:
         owner, repo, branch, _ = self.parse_github_url(github_url)
         logger.info("Fetching data for %s/%s @ %s", owner, repo, branch)
 
-        headers = self._build_headers()
-
-        async with aiohttp.ClientSession(headers=headers) as session:
+        # Keep session headers credential-free so GITHUB_TOKEN is only sent to api.github.com
+        async with aiohttp.ClientSession(headers={"User-Agent": "ctxforge/1.0"}) as session:
             metadata = await self._fetch_repo_metadata(session, owner, repo)
             branch = metadata.get("default_branch", branch)
 
@@ -263,9 +263,15 @@ class GitHubSkillCreator:
     async def _get_json(
         self, session: Any, url: str,
     ) -> Optional[Dict[str, Any]]:
-        """HTTP GET returning parsed JSON, or None on failure."""
+        """HTTP GET returning parsed JSON (attaches GitHub API auth only for api.github.com)."""
         try:
-            async with session.get(url, timeout=15) as resp:
+            parsed = urlparse(url)
+            req_headers = (
+                self._build_headers()
+                if parsed.scheme == "https" and parsed.netloc.lower() == "api.github.com"
+                else {"User-Agent": "ctxforge/1.0"}
+            )
+            async with session.get(url, headers=req_headers, timeout=15) as resp:
                 if resp.status != 200:
                     logger.debug("HTTP %d for %s", resp.status, url)
                     return None
@@ -277,9 +283,9 @@ class GitHubSkillCreator:
     async def _get_text(
         self, session: Any, url: str,
     ) -> Optional[str]:
-        """HTTP GET returning text, or None on failure."""
+        """HTTP GET returning text without leaking API authorization headers."""
         try:
-            async with session.get(url, timeout=15) as resp:
+            async with session.get(url, headers={"User-Agent": "ctxforge/1.0"}, timeout=15) as resp:
                 if resp.status != 200:
                     return None
                 return await resp.text()
@@ -301,27 +307,53 @@ class GitHubSkillCreator:
             Tuple of (owner, repo, branch, path).
 
         Raises:
-            ValueError: If the URL cannot be parsed.
+            ValueError: If the URL cannot be parsed or fails host/path validation.
         """
-        url = url.rstrip("/")
-        if url.endswith(".git"):
-            url = url[:-4]
-
-        if "github.com/" not in url:
+        raw = (url or "").strip()
+        if not raw:
             raise ValueError(f"Not a GitHub URL: {url}")
 
-        parts = url.split("github.com/")[-1].split("/")
+        parsed = urlparse(raw)
+        if parsed.scheme.lower() not in {"https", "http"} or parsed.netloc.lower() not in {
+            "github.com",
+            "www.github.com",
+        }:
+            raise ValueError(f"Not a GitHub URL: {url}")
+
+        clean_path = parsed.path.strip("/")
+        if clean_path.endswith(".git"):
+            clean_path = clean_path[:-4]
+
+        parts = [p for p in clean_path.split("/") if p]
         if len(parts) < 2:
             raise ValueError(f"Invalid GitHub URL format: {url}")
 
         owner, repo = parts[0], parts[1]
+        ident_re = re.compile(r"^[A-Za-z0-9_.-]+$")
+        if (
+            owner in {".", ".."}
+            or repo in {".", ".."}
+            or not ident_re.match(owner)
+            or not ident_re.match(repo)
+        ):
+            raise ValueError(f"Invalid GitHub owner/repo in URL: {url}")
+
         branch = "main"
         path = None
 
         if len(parts) > 3 and parts[2] in ("tree", "blob"):
             branch = parts[3]
+            if (
+                branch in {".", ".."}
+                or ".." in branch
+                or not re.match(r"^[A-Za-z0-9_.-]+$", branch)
+            ):
+                raise ValueError(f"Invalid GitHub branch in URL: {url}")
             if len(parts) > 4:
-                path = "/".join(parts[4:])
+                sub_parts = parts[4:]
+                if any(p in {".", ".."} for p in sub_parts):
+                    raise ValueError(f"Invalid GitHub path in URL: {url}")
+                path = "/".join(quote(p, safe="") for p in sub_parts)
 
         return owner, repo, branch, path
 

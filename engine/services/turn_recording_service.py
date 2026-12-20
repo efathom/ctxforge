@@ -78,8 +78,14 @@ class TurnRecordingService:
         mw_ctx.phase = "record_input_output"
         mw_ctx = await self._run_chain(self._get_record_chain(), mw_ctx)
 
-        processed_input = mw_ctx.processed_input or user_input
-        processed_response = mw_ctx.processed_response or assistant_response
+        processed_input = (
+            mw_ctx.processed_input if mw_ctx.processed_input is not None else user_input
+        )
+        processed_response = (
+            mw_ctx.processed_response
+            if mw_ctx.processed_response is not None
+            else assistant_response
+        )
 
         user_event = EventFactory.user_message(processed_input)
         session.add_event(user_event)
@@ -181,13 +187,9 @@ class TurnRecordingService:
         """
         # Memory extraction
         if self._cfg.extraction.enabled and self._extraction_enabled():
-            if self._cfg.extraction.async_processing:
-                task = asyncio.create_task(self._run_extraction(session, user_input, assistant_response))
-                self._background_tasks.add(task)
-                task.add_done_callback(self._background_tasks.discard)
-            else:
-                # Sync extraction (for testing)
-                asyncio.create_task(self._run_extraction(session, user_input, assistant_response))
+            task = asyncio.create_task(self._run_extraction(session, user_input, assistant_response))
+            self._background_tasks.add(task)
+            task.add_done_callback(self._background_tasks.discard)
 
         # Async compaction
         compaction = self._get_compaction()
@@ -200,13 +202,17 @@ class TurnRecordingService:
         graph = self._get_graph()
         if getattr(self._cfg, "graph", None) is not None and getattr(self._cfg.graph, "enabled", False):
             if graph is not None:
-                task = asyncio.create_task(
-                    graph.ingest_turn(
-                        session=session,
-                        user_input=user_input,
-                        assistant_response=assistant_response,
-                    )
-                )
+                async def _safe_ingest() -> None:
+                    try:
+                        await graph.ingest_turn(
+                            session=session,
+                            user_input=user_input,
+                            assistant_response=assistant_response,
+                        )
+                    except Exception as exc:
+                        logger.warning("Background graph ingestion failed: %s", exc)
+
+                task = asyncio.create_task(_safe_ingest())
                 self._background_tasks.add(task)
                 task.add_done_callback(self._background_tasks.discard)
 

@@ -52,16 +52,18 @@ class ConsolidationService:
         if not memories:
             return report
 
-        # Pass 1: Decay
-        now = datetime.datetime.now()
-        cutoff = now - datetime.timedelta(days=self._cfg.max_age_days)
+        # Pass 1: Decay (handle both naive and aware created_at safely)
+        now_utc = datetime.datetime.now(datetime.timezone.utc)
+        cutoff_utc = now_utc - datetime.timedelta(days=self._cfg.max_age_days)
+        cutoff_naive = datetime.datetime.now() - datetime.timedelta(days=self._cfg.max_age_days)
 
         for mem in memories:
+            cutoff = cutoff_utc if mem.created_at.tzinfo is not None else cutoff_naive
             if mem.created_at < cutoff and mem.importance > 0.0:
                 new_importance = mem.importance * self._cfg.decay_factor
                 if new_importance != mem.importance:
                     mem.importance = new_importance
-                    mem.updated_at = now
+                    mem.updated_at = now_utc
                     await self._store.update(mem)
                     report.decayed += 1
 
@@ -98,10 +100,13 @@ class ConsolidationService:
 
                     loser.superseded_by = winner.memory_id
                     loser.is_active = False
-                    loser.updated_at = now
+                    loser.updated_at = now_utc
                     await self._store.update(loser)
                     merged_ids[loser.memory_id] = True
                     report.merged += 1
+                    # If mem_a itself was superseded, stop comparing it against remaining memories
+                    if loser is mem_a:
+                        break
 
         # Pass 3: Prune low-importance memories
         for mem in memories:
@@ -112,7 +117,7 @@ class ConsolidationService:
             if mem.importance < self._cfg.min_importance:
                 mem.superseded_by = "__pruned__"
                 mem.is_active = False
-                mem.updated_at = now
+                mem.updated_at = now_utc
                 await self._store.update(mem)
                 report.pruned += 1
 

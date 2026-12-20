@@ -124,15 +124,23 @@ class GistExtractor(BaseExtractor):
 
     @staticmethod
     def _safe_parse_json(raw: str) -> Optional[Dict[str, Any]]:
+        parsed: Any = None
         try:
-            return json.loads(raw)
+            parsed = json.loads(raw)
         except (json.JSONDecodeError, TypeError):
-            pass
-        extracted = extract_json_from_text(raw)
-        if isinstance(extracted, dict):
-            return extracted
-        if isinstance(extracted, list) and extracted:
-            return {"gists": extracted}
+            extracted = extract_json_from_text(raw) if isinstance(raw, str) else None
+            if isinstance(extracted, str):
+                try:
+                    parsed = json.loads(extracted)
+                except json.JSONDecodeError:
+                    return None
+            elif isinstance(extracted, (dict, list)):
+                parsed = extracted
+
+        if isinstance(parsed, dict):
+            return parsed
+        if isinstance(parsed, list):
+            return {"gists": parsed}
         return None
 
     @staticmethod

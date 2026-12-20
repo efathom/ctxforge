@@ -99,7 +99,9 @@ class Event(BaseModel):
     """
 
     event_id: str = Field(default_factory=lambda: str(uuid.uuid4()))
-    timestamp: datetime.datetime = Field(default_factory=datetime.datetime.now)
+    timestamp: datetime.datetime = Field(
+        default_factory=lambda: datetime.datetime.now(datetime.timezone.utc)
+    )
     type: EventType
     content: str
     metadata: EventMetadata = Field(default_factory=EventMetadata)

@@ -94,7 +94,7 @@ class PostgresExpertiseStore(IExpertiseStore):
             except Exception:
                 pass
             
-            # Create expertise_items table
+            # Create expertise_items table with composite PK (expertise_id, item_id)
             await conn.execute("""
                 CREATE TABLE IF NOT EXISTS expertise_items (
                     item_id TEXT NOT NULL,
@@ -109,21 +109,34 @@ class PostgresExpertiseStore(IExpertiseStore):
                     search_vector TSVECTOR,
                     metadata JSONB DEFAULT '{}',
                     created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
-                    updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+                    updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+                    PRIMARY KEY (expertise_id, item_id)
                 )
             """)
 
-            # Migration / safety: ensure PK is (expertise_id, item_id) rather than global item_id.
-            # Older versions used item_id as the PK, which causes collisions across different expertises.
+            # One-time migration for legacy schemas that used single-column PK (item_id):
+            # only alter if existing PK does not already cover (expertise_id, item_id).
             try:
-                await conn.execute("ALTER TABLE expertise_items DROP CONSTRAINT expertise_items_pkey")
+                pk_cols = await conn.fetch(
+                    """
+                    SELECT a.attname
+                    FROM pg_index i
+                    JOIN pg_attribute a
+                      ON a.attrelid = i.indrelid AND a.attnum = ANY(i.indkey)
+                    WHERE i.indrelid = 'expertise_items'::regclass
+                      AND i.indisprimary
+                    ORDER BY array_position(i.indkey, a.attnum)
+                    """
+                )
+                pk_names = [r["attname"] for r in pk_cols]
+                if pk_names != ["expertise_id", "item_id"]:
+                    await conn.execute(
+                        "ALTER TABLE expertise_items DROP CONSTRAINT IF EXISTS expertise_items_pkey"
+                    )
+                    await conn.execute(
+                        "ALTER TABLE expertise_items ADD PRIMARY KEY (expertise_id, item_id)"
+                    )
             except Exception:
-                # Constraint may not exist / may already be correct
-                pass
-            try:
-                await conn.execute("ALTER TABLE expertise_items ADD PRIMARY KEY (expertise_id, item_id)")
-            except Exception:
-                # Already has the correct PK (or table not created yet)
                 pass
             
             # Create expertise_usage_logs table
@@ -283,7 +296,11 @@ class PostgresExpertiseStore(IExpertiseStore):
                         source=r["source"],
                         is_active=r["is_active"],
                         embedding=list(r["embedding"]) if r["embedding"] else None,
-                        metadata=json.loads(r["metadata"]) if r["metadata"] else {},
+                        metadata=(
+                            json.loads(r["metadata"])
+                            if isinstance(r["metadata"], str)
+                            else (dict(r["metadata"]) if r["metadata"] else {})
+                        ),
                         created_at=r["created_at"],
                         updated_at=r["updated_at"],
                     )
@@ -298,7 +315,11 @@ class PostgresExpertiseStore(IExpertiseStore):
                     version=row["version"],
                     token_budget=row["token_budget"],
                     next_item_id=row["next_item_id"],
-                    metadata=json.loads(row["metadata"]) if row["metadata"] else {},
+                    metadata=(
+                        json.loads(row["metadata"])
+                        if isinstance(row["metadata"], str)
+                        else (dict(row["metadata"]) if row["metadata"] else {})
+                    ),
                     items=items,
                     created_at=row["created_at"],
                     updated_at=row["updated_at"],
@@ -351,15 +372,16 @@ class PostgresExpertiseStore(IExpertiseStore):
                         limit,
                         offset,
                     )
-                
-                # Load each expertise fully
-                results = []
-                for row in rows:
-                    expertise = await self.load(row["expertise_id"])
-                    if expertise:
-                        results.append(expertise)
-                
-                return results
+                expertise_ids = [row["expertise_id"] for row in rows]
+
+            # Release the listing connection BEFORE calling self.load() to avoid pool deadlock.
+            results = []
+            for exp_id in expertise_ids:
+                expertise = await self.load(exp_id)
+                if expertise:
+                    results.append(expertise)
+
+            return results
         
         except Exception as e:
             raise StorageError(f"Failed to list expertise: {e}") from e

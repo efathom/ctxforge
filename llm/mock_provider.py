@@ -141,7 +141,7 @@ class MockLLMProvider(ILLMProvider):
         self._call_count += 1
         
         # Calculate tokens
-        input_tokens = sum(len(m.content.split()) for m in messages)
+        input_tokens = sum(len((m.content or "").split()) for m in messages)
         output_tokens = len(response_text.split())
         
         latency = (time.time() - start_time) * 1000
@@ -176,6 +176,8 @@ class MockLLMProvider(ILLMProvider):
     
     def count_tokens(self, text: str, model: Optional[str] = None) -> int:
         """Count tokens in text (simple word-based estimation)."""
+        if not text:
+            return 0
         # Simple approximation: ~1.3 tokens per word
         return int(len(text.split()) * 1.3)
     
@@ -189,7 +191,7 @@ class MockLLMProvider(ILLMProvider):
         for msg in messages:
             # Add overhead for role tokens
             total += 4  # Role overhead
-            total += self.count_tokens(msg.content)
+            total += self.count_tokens(msg.content or "")
         return total
 
 

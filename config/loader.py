@@ -180,6 +180,49 @@ class ConfigLoader:
         
         return config
     
+    @classmethod
+    def _resolve_schema_path(cls, raw_key: str, model_cls: type = EngineConfig) -> List[str]:
+        """Resolve an env var suffix into nested EngineConfig field names.
+
+        Supports:
+        - Double-underscore explicit nesting: ``LLM__API_KEY`` -> ``["llm", "api_key"]``
+        - Single-underscore schema-aware matching: ``LLM_API_KEY`` -> ``["llm", "api_key"]``
+        """
+        lowered = raw_key.lower()
+        if "__" in lowered:
+            return [p for p in lowered.split("__") if p]
+
+        def _walk(remainder: str, current_cls: Any) -> Optional[List[str]]:
+            fields = getattr(current_cls, "model_fields", None)
+            if not fields:
+                return None
+            # Exact field match at this level (handles snake_case leaf fields like api_key, max_tokens)
+            if remainder in fields:
+                return [remainder]
+            # Longest prefix match for nested BaseModel fields
+            for fname in sorted(fields.keys(), key=len, reverse=True):
+                prefix = f"{fname}_"
+                if remainder.startswith(prefix):
+                    sub_rem = remainder[len(prefix):]
+                    field_info = fields[fname]
+                    ann = field_info.annotation
+                    # Unwrap Optional[Model]
+                    sub_cls = ann
+                    if not hasattr(sub_cls, "model_fields"):
+                        for arg in getattr(ann, "__args__", ()):
+                            if hasattr(arg, "model_fields"):
+                                sub_cls = arg
+                                break
+                    sub_path = _walk(sub_rem, sub_cls)
+                    if sub_path is not None:
+                        return [fname] + sub_path
+            return None
+
+        resolved = _walk(lowered, model_cls)
+        if resolved is not None:
+            return resolved
+        return lowered.split("_")
+
     def _collect_env_overrides(self) -> Dict[str, Any]:
         """Collect configuration overrides from environment variables."""
         overrides: Dict[str, Any] = {}
@@ -188,11 +231,9 @@ class ConfigLoader:
             if not key.startswith(self.ENV_PREFIX):
                 continue
             
-            # Remove prefix and convert to lowercase
-            config_path = key[len(self.ENV_PREFIX):].lower()
-            
-            # Split by underscore to get nested path
-            parts = config_path.split("_")
+            # Remove prefix and resolve against EngineConfig schema (handles snake_case keys)
+            config_path = key[len(self.ENV_PREFIX):]
+            parts = self._resolve_schema_path(config_path)
             
             # Convert value to appropriate type
             typed_value = self._parse_env_value(value)
@@ -205,10 +246,11 @@ class ConfigLoader:
     @staticmethod
     def _parse_env_value(value: str) -> Any:
         """Parse environment variable value to appropriate type."""
-        # Boolean
-        if value.lower() in ("true", "yes", "1"):
+        # Boolean (keep "0"/"1" as int so integer fields like max_retries=1 aren't turned into bool;
+        # Pydantic v2 coerces 0/1 to bool automatically for boolean fields)
+        if value.lower() in ("true", "yes"):
             return True
-        if value.lower() in ("false", "no", "0"):
+        if value.lower() in ("false", "no"):
             return False
         
         # Integer
@@ -238,8 +280,8 @@ class ConfigLoader:
         """Set a value in a nested dictionary using a path."""
         current = data
         
-        for _i, key in enumerate(path[:-1]):
-            if key not in current:
+        for key in path[:-1]:
+            if key not in current or not isinstance(current[key], dict):
                 current[key] = {}
             current = current[key]
         
@@ -305,7 +347,7 @@ class ConfigLoader:
         """
         file_path = Path(path)
         suffix = file_path.suffix.lower()
-        data = config.model_dump()
+        data = config.model_dump(mode="json")
         
         if suffix in (".yaml", ".yml"):
             if not self._yaml_available:

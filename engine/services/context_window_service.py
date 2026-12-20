@@ -80,13 +80,27 @@ class ContextWindowService:
             - formatted_expertise_str
             - formatted_memories_str
         """
-        sys_instr = context.system_instructions or ""
+        suppressed = {sec.name for sec in context.sections if sec.content} | set(
+            context.metadata.get("budget_trimmed_removed_sections") or ()
+        )
+        sys_instr = (
+            ""
+            if "system_instructions" in suppressed
+            else (context.system_instructions or "")
+        )
         formatted_sections: List[Tuple[str, str]] = []
         for sec in context.sections:
-            if sec.content:
-                formatted_sections.append((sec.name, self._format_section_for_system(sec)))
-        expertise_str = self._format_expertise_for_system(context)
-        memories_str = self._format_memories_for_system(context)
+            if not sec.content:
+                continue
+            if sec.name == "conversation_history" and context.events:
+                continue
+            formatted_sections.append((sec.name, self._format_section_for_system(sec)))
+        expertise_str = (
+            "" if "expertise" in suppressed else self._format_expertise_for_system(context)
+        )
+        memories_str = (
+            "" if "memories" in suppressed else self._format_memories_for_system(context)
+        )
         return sys_instr, formatted_sections, expertise_str, memories_str
 
     def _events_to_chat_messages(self, events: Sequence[Event]) -> List[ChatMessage]:

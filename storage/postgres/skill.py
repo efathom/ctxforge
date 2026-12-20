@@ -22,7 +22,7 @@ from ctxforge.storage.connection import PostgresConfig, PostgresConnectionManage
 # SQL statements for table creation
 CREATE_SKILLS_TABLE = """
 CREATE TABLE IF NOT EXISTS {table_name} (
-    id VARCHAR(64) PRIMARY KEY,
+    id VARCHAR(255) PRIMARY KEY,
     name VARCHAR(64) NOT NULL,
     description VARCHAR(256) NOT NULL,
     scope VARCHAR(20) NOT NULL,

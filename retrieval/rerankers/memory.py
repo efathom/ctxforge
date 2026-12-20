@@ -179,20 +179,24 @@ class DiversityReranker(ContentSimilarityMixin, IReranker):
         top_k: Optional[int] = None,
     ) -> List[RetrievalResult]:
         """Rerank using MMR for diversity."""
+        import math
+
+        if top_k is not None and top_k <= 0:
+            return []
         if len(results) <= 1:
-            return results
+            return results[:top_k] if top_k is not None else results
         
         selected: List[RetrievalResult] = []
         remaining = list(results)
-        limit = top_k or len(results)
+        limit = top_k if top_k is not None else len(results)
         
         while remaining and len(selected) < limit:
             best_result = None
             best_mmr = float('-inf')
             
             for candidate in remaining:
-                # Relevance component
-                relevance = candidate.score
+                # Relevance component (guard NaN / non-finite scores)
+                relevance = candidate.score if math.isfinite(candidate.score) else 0.0
                 
                 # Diversity component (max similarity to already selected)
                 if selected:
@@ -210,20 +214,21 @@ class DiversityReranker(ContentSimilarityMixin, IReranker):
                 mmr = (1 - self._diversity_weight) * relevance - \
                       self._diversity_weight * max_similarity
                 
-                if mmr > best_mmr:
+                if best_result is None or mmr > best_mmr:
                     best_mmr = mmr
                     best_result = candidate
             
-            if best_result:
-                selected.append(RetrievalResult(
-                    memory=best_result.memory,
-                    score=best_result.score,
-                    retrieval_method=f"{best_result.retrieval_method}+diversity",
-                    metadata={
-                        **(best_result.metadata or {}),
-                        "mmr_score": best_mmr,
-                    },
-                ))
-                remaining.remove(best_result)
+            if best_result is None:
+                break
+            selected.append(RetrievalResult(
+                memory=best_result.memory,
+                score=best_result.score,
+                retrieval_method=f"{best_result.retrieval_method}+diversity",
+                metadata={
+                    **(best_result.metadata or {}),
+                    "mmr_score": best_mmr,
+                },
+            ))
+            remaining.remove(best_result)
         
         return selected

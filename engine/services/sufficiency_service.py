@@ -250,14 +250,14 @@ class SufficiencyService:
                 stats.final_verdict = SufficiencyVerdict.UNCERTAIN
                 return results, judgment, stats
 
-            # MORE - increase limit and try again
+            # MORE - increase limit and try again (stop only if we already fetched max_limit)
             if judgment.suggested_sources:
                 stats.sources_tried.extend(judgment.suggested_sources)
 
-            current_limit = min(current_limit * 2, max_limit)
-
             if current_limit >= max_limit:
                 break
+
+            current_limit = min(current_limit * 2, max_limit)
 
         # Max iterations reached
         stats.final_results = len(results)

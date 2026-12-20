@@ -226,10 +226,16 @@ class TimelineFilter:
         # Apply limit
         filtered = filtered[:query.max_events]
 
-        # Compute time span
+        # Compute time span (normalize mixed naive/aware timestamps to UTC before min/max)
         time_span = None
         if filtered:
-            timestamps = [e.timestamp for e in filtered if e.timestamp]
+            timestamps = [
+                e.timestamp.replace(tzinfo=timezone.utc)
+                if e.timestamp.tzinfo is None
+                else e.timestamp.astimezone(timezone.utc)
+                for e in filtered
+                if e.timestamp
+            ]
             if timestamps:
                 time_span = (min(timestamps), max(timestamps))
 

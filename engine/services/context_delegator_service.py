@@ -263,13 +263,13 @@ class ContextDelegator:
         if not self._retriever:
             return []
         try:
-            from ctxforge.core.memory import MemoryQuery
-            mq = MemoryQuery(
+            from ctxforge.protocols.retriever import RetrievalConfig
+
+            results = await self._retriever.retrieve(
                 query=query,
                 user_id=user_id,
-                limit=max_results,
+                config=RetrievalConfig(limit=max_results),
             )
-            results = await self._retriever.retrieve(mq)
             return [r.memory for r in results[:max_results]]
         except Exception as e:
             logger.warning("Failed to retrieve task memories: %s", e)

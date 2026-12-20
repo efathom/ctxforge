@@ -5,7 +5,7 @@ Provides LLM and Embedding providers using OpenAI's API.
 """
 
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, AsyncIterator, Dict, List, Optional
 
 from ctxforge.engine.registry import registry
@@ -32,11 +32,13 @@ class OpenAIConfig:
         temperature: Sampling temperature
     """
 
-    api_key: str
+    api_key: str = field(repr=False)
     model: str = "gpt-4"
     embedding_model: str = "text-embedding-3-small"
     max_tokens: int = 1000
     temperature: float = 0.7
+    timeout: Optional[float] = None
+    max_retries: Optional[int] = None
     # Optional override of the OpenAI-compatible endpoint (e.g. a local
     # Text Embeddings Inference / Ollama / vLLM server).
     base_url: Optional[str] = None
@@ -85,10 +87,30 @@ class OpenAILLMProvider(ILLMProvider):
                 raise ImportError(
                     "openai package is required. Install with: pip install openai"
                 ) from None
-            self._client = AsyncOpenAI(
-                api_key=self._config.api_key, base_url=self._config.base_url or None
-            )
+            client_kwargs: Dict[str, Any] = {
+                "api_key": self._config.api_key,
+                "base_url": self._config.base_url or None,
+            }
+            if self._config.timeout is not None:
+                client_kwargs["timeout"] = self._config.timeout
+            if self._config.max_retries is not None:
+                client_kwargs["max_retries"] = self._config.max_retries
+            self._client = AsyncOpenAI(**client_kwargs)
         return self._client
+
+    async def close(self) -> None:
+        """Close the underlying AsyncOpenAI HTTP client."""
+        if self._client is not None:
+            close_fn = getattr(self._client, "close", None)
+            if callable(close_fn):
+                res = close_fn()
+                if hasattr(res, "__await__"):
+                    await res
+            self._client = None
+
+    async def aclose(self) -> None:
+        """Async close alias."""
+        await self.close()
 
     async def generate(
         self,
@@ -152,7 +174,9 @@ class OpenAILLMProvider(ILLMProvider):
 
         resp = await client.chat.completions.create(**request_kwargs)
 
-        content = resp.choices[0].message.content or ""
+        choices = getattr(resp, "choices", None) or []
+        first_choice = choices[0] if choices else None
+        content = (getattr(getattr(first_choice, "message", None), "content", None) or "") if first_choice else ""
         usage = getattr(resp, "usage", None)
         input_tokens = int(getattr(usage, "prompt_tokens", 0) or 0) if usage else 0
         output_tokens = int(getattr(usage, "completion_tokens", 0) or 0) if usage else 0
@@ -168,7 +192,7 @@ class OpenAILLMProvider(ILLMProvider):
             input_tokens=input_tokens,
             output_tokens=output_tokens,
             total_tokens=total_tokens,
-            finish_reason=getattr(resp.choices[0], "finish_reason", None),
+            finish_reason=getattr(first_choice, "finish_reason", None) if first_choice else None,
             latency_ms=(time.time() - start) * 1000,
             raw_response=resp.model_dump(),
         )
@@ -185,13 +209,15 @@ class OpenAILLMProvider(ILLMProvider):
 
     def count_tokens(self, text: str, model: Optional[str] = None) -> int:
         # Best-effort heuristic until tokenizer_provider is wired in engine.
+        if not text:
+            return 0
         return int(len(text.split()) * 1.3)
 
     def count_message_tokens(self, messages: List[ChatMessage], model: Optional[str] = None) -> int:
         total = 0
         for m in messages:
             total += 4  # role overhead heuristic
-            total += self.count_tokens(m.content, model=model)
+            total += self.count_tokens(m.content or "", model=model)
         return total
 
 
@@ -241,10 +267,30 @@ class OpenAIEmbeddingProvider(IEmbeddingProvider):
                 raise ImportError(
                     "openai package is required. Install with: pip install openai"
                 ) from None
-            self._client = AsyncOpenAI(
-                api_key=self._config.api_key, base_url=self._config.base_url or None
-            )
+            client_kwargs: Dict[str, Any] = {
+                "api_key": self._config.api_key,
+                "base_url": self._config.base_url or None,
+            }
+            if self._config.timeout is not None:
+                client_kwargs["timeout"] = self._config.timeout
+            if self._config.max_retries is not None:
+                client_kwargs["max_retries"] = self._config.max_retries
+            self._client = AsyncOpenAI(**client_kwargs)
         return self._client
+
+    async def close(self) -> None:
+        """Close the underlying AsyncOpenAI HTTP client."""
+        if self._client is not None:
+            close_fn = getattr(self._client, "close", None)
+            if callable(close_fn):
+                res = close_fn()
+                if hasattr(res, "__await__"):
+                    await res
+            self._client = None
+
+    async def aclose(self) -> None:
+        """Async close alias."""
+        await self.close()
 
     async def embed(
         self,

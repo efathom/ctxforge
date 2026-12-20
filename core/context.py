@@ -114,36 +114,47 @@ class Context(BaseModel):
         """Calculate available tokens for content."""
         return self.total_token_budget - self.reserved_output_tokens
     
+    def _suppressed_typed_fields(self) -> set[str]:
+        """Field names already represented via sections or explicitly budget-trimmed."""
+        section_names = {s.name for s in self.sections if s.content}
+        trimmed = set(self.metadata.get("budget_trimmed_removed_sections") or ())
+        return section_names | trimmed
+
     def estimate_total_tokens(self) -> int:
-        """Estimate total tokens used (rough approximation)."""
-        total = 0
-        
-        # System instructions
-        total += len(self.system_instructions.split()) * 1.3
-        
+        """Estimate total tokens used (avoiding double-counting shadowed/trimmed sections)."""
+        total = 0.0
+        suppressed = self._suppressed_typed_fields()
+
+        # System instructions (skip if already represented as a section or trimmed)
+        if self.system_instructions and "system_instructions" not in suppressed:
+            total += len(self.system_instructions.split()) * 1.3
+
         # Sections
         for section in self.sections:
             if section.token_estimate:
                 total += section.token_estimate
             else:
                 total += len(section.content.split()) * 1.3
-        
-        # Expertise items
-        for item in self.expertise_items:
-            content = item.content if hasattr(item, 'content') else str(item)
-            total += len(content.split()) * 1.3
-        
-        # Memories
-        for memory in self.memories:
-            total += len(memory.content.split()) * 1.3
-        
-        # Events
-        for event in self.events:
-            total += len(event.content.split()) * 1.3
-        
+
+        # Expertise items (skip if already represented as a section or trimmed)
+        if "expertise" not in suppressed:
+            for item in self.expertise_items:
+                content = item.content if hasattr(item, 'content') else str(item)
+                total += len(content.split()) * 1.3
+
+        # Memories (skip if already represented as a section or trimmed)
+        if "memories" not in suppressed:
+            for memory in self.memories:
+                total += len(memory.content.split()) * 1.3
+
+        # Events (skip if already represented as a conversation_history section)
+        if "conversation_history" not in suppressed:
+            for event in self.events:
+                total += len(event.content.split()) * 1.3
+
         # Current query
         total += len(self.current_query.split()) * 1.3
-        
+
         return int(total)
     
     def is_within_budget(self) -> bool:
@@ -224,68 +235,71 @@ class Context(BaseModel):
     
     def to_prompt(self) -> str:
         """
-        Assemble the context into a prompt string.
-        
-        This is a basic implementation that can be overridden by
-        custom prompt builders.
+        Assemble the context into a prompt string without duplicating
+        fields already rendered via ContextSections or budget-trimmed.
         """
         parts = []
-        
+        suppressed = self._suppressed_typed_fields()
+
         # 1. System instructions
-        if self.system_instructions:
+        if self.system_instructions and "system_instructions" not in suppressed:
             parts.append(f"System: {self.system_instructions}")
-        
+
         # 2. Sections (in priority order)
         for section in self.sections:
             if section.content:
                 parts.append(f"[{section.name}]\n{section.content}")
-        
+
         # 3. Expertise items
-        if self.expertise_items:
+        if self.expertise_items and "expertise" not in suppressed:
             parts.append(self._format_expertise())
-        
+
         # 4. Memories
-        if self.memories:
+        if self.memories and "memories" not in suppressed:
             parts.append("User Context (Long-term Memory):")
             for memory in self.memories:
                 parts.append(f"- {memory.to_prompt_format()}")
-        
+
         # 5. Recent events/history
-        if self.events:
+        if self.events and "conversation_history" not in suppressed:
             parts.append("Recent History:")
             for event in self.events:
                 parts.append(event.to_prompt_format())
-        
+
         # 6. Current query
         if self.current_query:
             parts.append(f"USER: {self.current_query}")
             parts.append("AGENT:")
-        
+
         return "\n".join(parts)
-    
+
     def _build_system_content(self) -> str:
-        """Build the system message content."""
+        """Build the system message content without duplicating shadowed/trimmed fields."""
         parts = []
-        
-        if self.system_instructions:
+        suppressed = self._suppressed_typed_fields()
+
+        if self.system_instructions and "system_instructions" not in suppressed:
             parts.append(self.system_instructions)
-        
-        # Add sections
+
+        # Add sections (skip conversation_history if events are emitted as chat turns)
         for section in self.sections:
-            if section.content:
-                parts.append(f"[{section.name}]\n{section.content}")
-        
+            if not section.content:
+                continue
+            if section.name == "conversation_history" and self.events:
+                continue
+            parts.append(f"[{section.name}]\n{section.content}")
+
         # Add expertise
-        if self.expertise_items:
+        if self.expertise_items and "expertise" not in suppressed:
             parts.append(self._format_expertise())
-        
+
         # Add memories
-        if self.memories:
+        if self.memories and "memories" not in suppressed:
             memory_parts = ["User Context (Long-term Memory):"]
             for memory in self.memories:
                 memory_parts.append(f"- {memory.to_prompt_format()}")
             parts.append("\n".join(memory_parts))
-        
+
         return "\n\n".join(parts)
     
     def to_messages(self) -> List[Dict[str, str]]:

@@ -6,9 +6,9 @@ Provides various rate limiting algorithms.
 
 import asyncio
 import time
-from collections import defaultdict
+from collections import OrderedDict
 from dataclasses import dataclass
-from typing import Dict, Optional, Protocol, runtime_checkable
+from typing import Optional, Protocol, runtime_checkable
 
 
 @dataclass
@@ -89,77 +89,95 @@ class TokenBucketLimiter(IRateLimiter):
         rate: float,
         capacity: int,
         initial_tokens: Optional[int] = None,
+        max_keys: int = 10_000,
     ):
         """
         Initialize the limiter.
         
         Args:
-            rate: Tokens added per second
-            capacity: Maximum token capacity
+            rate: Tokens added per second (must be > 0)
+            capacity: Maximum token capacity (must be > 0)
             initial_tokens: Starting tokens (defaults to capacity)
+            max_keys: Maximum distinct keys tracked in memory (LRU eviction)
         """
-        self._rate = rate
+        if rate <= 0:
+            raise ValueError("rate must be positive")
+        if capacity <= 0:
+            raise ValueError("capacity must be positive")
+        self._rate = float(rate)
         self._capacity = capacity
         self._initial_tokens = initial_tokens if initial_tokens is not None else capacity
+        self._max_keys = max(1, max_keys)
         
-        # State per key
-        self._tokens: Dict[str, float] = defaultdict(lambda: float(self._initial_tokens))
-        self._last_update: Dict[str, float] = defaultdict(time.time)
+        # State per key: key -> (tokens, last_monotonic)
+        self._buckets: "OrderedDict[str, tuple[float, float]]" = OrderedDict()
         self._lock = asyncio.Lock()
+
+    def _evict_if_needed(self) -> None:
+        while len(self._buckets) >= self._max_keys:
+            self._buckets.popitem(last=False)
+
+    def _get_or_create_refilled(self, key: str, *, mutate: bool = True) -> tuple[float, float]:
+        now_mono = time.monotonic()
+        if key in self._buckets:
+            tokens, last_mono = self._buckets[key]
+            elapsed = max(0.0, now_mono - last_mono)
+            tokens = min(float(self._capacity), tokens + elapsed * self._rate)
+            if mutate:
+                self._buckets[key] = (tokens, now_mono)
+                self._buckets.move_to_end(key)
+            return tokens, now_mono
+        tokens = float(self._initial_tokens)
+        if mutate:
+            self._evict_if_needed()
+            self._buckets[key] = (tokens, now_mono)
+        return tokens, now_mono
     
     async def check(self, key: str) -> RateLimitResult:
-        """Check without consuming tokens."""
+        """Check without consuming tokens (bounded by max_keys LRU eviction)."""
         async with self._lock:
-            self._refill(key)
-            tokens = self._tokens[key]
-            
+            tokens, _ = self._get_or_create_refilled(key, mutate=True)
+            now_wall = time.time()
             return RateLimitResult(
                 allowed=tokens >= 1,
                 remaining=int(tokens),
-                reset_at=self._last_update[key] + (self._capacity - tokens) / self._rate,
+                reset_at=now_wall + (self._capacity - tokens) / self._rate,
                 retry_after=None if tokens >= 1 else (1 - tokens) / self._rate,
             )
     
     async def consume(self, key: str, tokens: int = 1) -> RateLimitResult:
         """Consume tokens from the bucket."""
+        if tokens < 0:
+            raise ValueError("tokens must be non-negative")
         async with self._lock:
-            self._refill(key)
-            
-            current = self._tokens[key]
+            current, now_mono = self._get_or_create_refilled(key, mutate=True)
+            now_wall = time.time()
             
             if current >= tokens:
-                self._tokens[key] = current - tokens
+                remaining = current - tokens
+                self._buckets[key] = (remaining, now_mono)
                 return RateLimitResult(
                     allowed=True,
-                    remaining=int(self._tokens[key]),
-                    reset_at=time.time() + (self._capacity - self._tokens[key]) / self._rate,
+                    remaining=int(remaining),
+                    reset_at=now_wall + (self._capacity - remaining) / self._rate,
                 )
             else:
-                # Not enough tokens
                 needed = tokens - current
                 retry_after = needed / self._rate
                 return RateLimitResult(
                     allowed=False,
                     remaining=0,
-                    reset_at=time.time() + retry_after,
+                    reset_at=now_wall + retry_after,
                     retry_after=retry_after,
                 )
     
     async def reset(self, key: str) -> None:
         """Reset bucket to full capacity."""
         async with self._lock:
-            self._tokens[key] = float(self._capacity)
-            self._last_update[key] = time.time()
-    
-    def _refill(self, key: str) -> None:
-        """Refill tokens based on elapsed time."""
-        now = time.time()
-        elapsed = now - self._last_update[key]
-        self._last_update[key] = now
-        
-        # Add tokens based on elapsed time
-        new_tokens = self._tokens[key] + elapsed * self._rate
-        self._tokens[key] = min(new_tokens, float(self._capacity))
+            if key not in self._buckets:
+                self._evict_if_needed()
+            self._buckets[key] = (float(self._capacity), time.monotonic())
+            self._buckets.move_to_end(key)
 
 
 class SlidingWindowLimiter(IRateLimiter):
@@ -167,174 +185,211 @@ class SlidingWindowLimiter(IRateLimiter):
     Sliding window rate limiter.
     
     Tracks requests within a time window and limits the count.
-    Uses a sliding window for smoother rate limiting.
-    
-    Example:
-        # 100 requests per minute
-        limiter = SlidingWindowLimiter(
-            limit=100,
-            window_seconds=60,
-        )
+    Uses monotonic clock and bounded LRU key storage.
     """
     
     def __init__(
         self,
         limit: int,
         window_seconds: float,
+        max_keys: int = 10_000,
     ):
         """
         Initialize the limiter.
         
         Args:
-            limit: Maximum requests in window
-            window_seconds: Window size in seconds
+            limit: Maximum requests in window (must be > 0)
+            window_seconds: Window size in seconds (must be > 0)
+            max_keys: Maximum distinct keys tracked in memory (LRU eviction)
         """
+        if limit <= 0:
+            raise ValueError("limit must be positive")
+        if window_seconds <= 0:
+            raise ValueError("window_seconds must be positive")
         self._limit = limit
-        self._window = window_seconds
+        self._window = float(window_seconds)
+        self._max_keys = max(1, max_keys)
         
-        # Track request timestamps per key
-        self._requests: Dict[str, list] = defaultdict(list)
+        # Track monotonic request timestamps per key
+        self._requests: "OrderedDict[str, list[float]]" = OrderedDict()
         self._lock = asyncio.Lock()
+
+    def _evict_if_needed(self) -> None:
+        while len(self._requests) >= self._max_keys:
+            self._requests.popitem(last=False)
+
+    def _cleanup(self, key: str, now_mono: float) -> list[float]:
+        if key not in self._requests:
+            return []
+        cutoff = now_mono - self._window
+        active = [ts for ts in self._requests[key] if ts > cutoff]
+        if active:
+            self._requests[key] = active
+            self._requests.move_to_end(key)
+        else:
+            del self._requests[key]
+        return active
+
+    def _retry_and_reset(self, active: list[float], now_mono: float) -> tuple[float, float]:
+        now_wall = time.time()
+        if not active:
+            return 0.0, now_wall
+        retry = max(0.0, active[0] + self._window - now_mono)
+        return retry, now_wall + retry
     
     async def check(self, key: str) -> RateLimitResult:
         """Check without recording a request."""
         async with self._lock:
-            self._cleanup(key)
-            count = len(self._requests[key])
+            now_mono = time.monotonic()
+            active = self._cleanup(key, now_mono)
+            count = len(active)
+            retry, reset_at = self._retry_and_reset(active, now_mono)
             
             return RateLimitResult(
                 allowed=count < self._limit,
                 remaining=max(0, self._limit - count),
-                reset_at=self._get_reset_time(key),
-                retry_after=self._get_retry_after(key) if count >= self._limit else None,
+                reset_at=reset_at,
+                retry_after=retry if count >= self._limit else None,
             )
     
     async def consume(self, key: str, tokens: int = 1) -> RateLimitResult:
         """Record request(s) and check limit."""
+        if tokens < 0:
+            raise ValueError("tokens must be non-negative")
         async with self._lock:
-            self._cleanup(key)
-            count = len(self._requests[key])
+            now_mono = time.monotonic()
+            active = self._cleanup(key, now_mono)
+            count = len(active)
             
             if count + tokens <= self._limit:
-                # Record the requests
-                now = time.time()
-                for _ in range(tokens):
-                    self._requests[key].append(now)
+                if key not in self._requests:
+                    self._evict_if_needed()
+                    self._requests[key] = []
+                self._requests[key].extend([now_mono] * tokens)
+                self._requests.move_to_end(key)
+                _, reset_at = self._retry_and_reset(self._requests[key], now_mono)
                 
                 return RateLimitResult(
                     allowed=True,
                     remaining=self._limit - len(self._requests[key]),
-                    reset_at=self._get_reset_time(key),
+                    reset_at=reset_at,
                 )
             else:
+                retry, reset_at = self._retry_and_reset(active, now_mono)
+                if not active and tokens > self._limit:
+                    retry = self._window
+                    reset_at = time.time() + self._window
                 return RateLimitResult(
                     allowed=False,
                     remaining=0,
-                    reset_at=self._get_reset_time(key),
-                    retry_after=self._get_retry_after(key),
+                    reset_at=reset_at,
+                    retry_after=retry,
                 )
     
     async def reset(self, key: str) -> None:
         """Clear all requests for a key."""
         async with self._lock:
-            self._requests[key].clear()
-    
-    def _cleanup(self, key: str) -> None:
-        """Remove expired requests from the window."""
-        cutoff = time.time() - self._window
-        self._requests[key] = [
-            ts for ts in self._requests[key]
-            if ts > cutoff
-        ]
-    
-    def _get_reset_time(self, key: str) -> float:
-        """Get when the oldest request will expire."""
-        if not self._requests[key]:
-            return time.time()
-        return self._requests[key][0] + self._window
-    
-    def _get_retry_after(self, key: str) -> float:
-        """Get seconds until a slot is available."""
-        if not self._requests[key]:
-            return 0.0
-        oldest = self._requests[key][0]
-        retry = oldest + self._window - time.time()
-        return max(0.0, retry)
+            self._requests.pop(key, None)
 
 
 class InMemoryRateLimiter(IRateLimiter):
     """
     Simple in-memory rate limiter.
     
-    Fixed window counter - simple but can have edge effects.
-    Use TokenBucketLimiter or SlidingWindowLimiter for production.
+    Fixed window counter using monotonic clock and bounded LRU key tracking.
     """
     
     def __init__(
         self,
         limit: int,
         window_seconds: float = 60.0,
+        max_keys: int = 10_000,
     ):
         """
         Initialize the limiter.
         
         Args:
-            limit: Max requests per window
-            window_seconds: Window size
+            limit: Max requests per window (must be > 0)
+            window_seconds: Window size (must be > 0)
+            max_keys: Maximum distinct keys tracked in memory (LRU eviction)
         """
+        if limit <= 0:
+            raise ValueError("limit must be positive")
+        if window_seconds <= 0:
+            raise ValueError("window_seconds must be positive")
         self._limit = limit
-        self._window = window_seconds
+        self._window = float(window_seconds)
+        self._max_keys = max(1, max_keys)
         
-        self._counts: Dict[str, int] = defaultdict(int)
-        self._reset_times: Dict[str, float] = {}
+        # key -> (count, window_end_monotonic)
+        self._windows: "OrderedDict[str, tuple[int, float]]" = OrderedDict()
         self._lock = asyncio.Lock()
+
+    def _evict_if_needed(self) -> None:
+        while len(self._windows) >= self._max_keys:
+            self._windows.popitem(last=False)
+
+    def _get_window(self, key: str, now_mono: float, *, create: bool) -> tuple[int, float]:
+        if key in self._windows:
+            count, end_mono = self._windows[key]
+            if now_mono >= end_mono:
+                if create:
+                    end_mono = now_mono + self._window
+                    self._windows[key] = (0, end_mono)
+                    self._windows.move_to_end(key)
+                    return 0, end_mono
+                del self._windows[key]
+                return 0, now_mono + self._window
+            if create:
+                self._windows.move_to_end(key)
+            return count, end_mono
+        end_mono = now_mono + self._window
+        if create:
+            self._evict_if_needed()
+            self._windows[key] = (0, end_mono)
+        return 0, end_mono
     
     async def check(self, key: str) -> RateLimitResult:
         """Check without incrementing."""
         async with self._lock:
-            self._maybe_reset(key)
-            count = self._counts[key]
-            
+            now_mono = time.monotonic()
+            count, end_mono = self._get_window(key, now_mono, create=False)
+            remaining_sec = max(0.0, end_mono - now_mono)
             return RateLimitResult(
                 allowed=count < self._limit,
                 remaining=max(0, self._limit - count),
-                reset_at=self._reset_times.get(key, time.time() + self._window),
+                reset_at=time.time() + remaining_sec,
+                retry_after=remaining_sec if count >= self._limit else None,
             )
     
     async def consume(self, key: str, tokens: int = 1) -> RateLimitResult:
         """Increment counter and check."""
+        if tokens < 0:
+            raise ValueError("tokens must be non-negative")
         async with self._lock:
-            self._maybe_reset(key)
+            now_mono = time.monotonic()
+            count, end_mono = self._get_window(key, now_mono, create=True)
+            remaining_sec = max(0.0, end_mono - now_mono)
+            reset_at = time.time() + remaining_sec
             
-            if self._counts[key] + tokens <= self._limit:
-                self._counts[key] += tokens
+            if count + tokens <= self._limit:
+                new_count = count + tokens
+                self._windows[key] = (new_count, end_mono)
                 return RateLimitResult(
                     allowed=True,
-                    remaining=self._limit - self._counts[key],
-                    reset_at=self._reset_times[key],
+                    remaining=self._limit - new_count,
+                    reset_at=reset_at,
                 )
             else:
-                retry_after = self._reset_times[key] - time.time()
                 return RateLimitResult(
                     allowed=False,
                     remaining=0,
-                    reset_at=self._reset_times[key],
-                    retry_after=max(0, retry_after),
+                    reset_at=reset_at,
+                    retry_after=remaining_sec,
                 )
     
     async def reset(self, key: str) -> None:
         """Reset counter for a key."""
         async with self._lock:
-            self._counts[key] = 0
-            self._reset_times[key] = time.time() + self._window
-    
-    def _maybe_reset(self, key: str) -> None:
-        """Reset if window has expired."""
-        now = time.time()
-        
-        if key not in self._reset_times:
-            self._reset_times[key] = now + self._window
-        elif now >= self._reset_times[key]:
-            self._counts[key] = 0
-            self._reset_times[key] = now + self._window
+            self._windows.pop(key, None)
 
