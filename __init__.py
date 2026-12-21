@@ -21,6 +21,11 @@ import logging as _logging
 
 _logging.getLogger(__name__).addHandler(_logging.NullHandler())
 
+from ctxforge.core.agent_identity import (
+    AgentIdentity,
+    AgentPermission,
+    AgentRole,
+)
 from ctxforge.core.context import Context
 from ctxforge.core.events import Event, EventType
 from ctxforge.core.exceptions import (
@@ -32,8 +37,43 @@ from ctxforge.core.exceptions import (
 )
 from ctxforge.core.memory import MemoryItem, MemoryType
 from ctxforge.core.session import Session, SessionState
+from ctxforge.engine.context_engine import CtxForge
+from ctxforge.engine.facades import (
+    BlackboardEntry,
+    EvolutionCycle,
+    ForkedSessionResult,
+    MergeSessionResult,
+    SleepCycleReport,
+)
+from ctxforge.engine.services.context_delegator_service import DelegatedTask
+from ctxforge.tools import (
+    AgentToolbox,
+    MCPToolBridge,
+    ToolExecutionResult,
+    ToolPreset,
+    ToolSpec,
+)
 
 __all__ = [
+    # Engine entrypoint
+    "CtxForge",
+    # Agent identity & permissions
+    "AgentIdentity",
+    "AgentPermission",
+    "AgentRole",
+    # Multi-agent & RSI models
+    "BlackboardEntry",
+    "DelegatedTask",
+    "EvolutionCycle",
+    "ForkedSessionResult",
+    "MergeSessionResult",
+    "SleepCycleReport",
+    # Agent toolbox & MCP
+    "AgentToolbox",
+    "MCPToolBridge",
+    "ToolExecutionResult",
+    "ToolPreset",
+    "ToolSpec",
     # Core data structures
     "Event",
     "EventType",

@@ -586,14 +586,25 @@ class EngineFactory:
                 from ctxforge.engine.services.scoped_memory_service import ScopedMemoryService
                 scoped_memory_service = ScopedMemoryService(store=scoped_memory_store)
         
-        # Skill service
+        # Skill service + optional lifecycle/effectiveness/inheritance/relationship services
         skill_service = None
+        skill_lifecycle_service = None
+        skill_effectiveness_service = None
+        skill_inheritance_service = None
+        skill_evaluation_service = None
+        skill_relationship_service = None
         skills_config = getattr(config, "skills", None)
         if skills_config is not None and getattr(skills_config, "enabled", False):
             skill_store = await self._create_skill_store(config)
             if skill_store is not None:
                 await self._maybe_initialize(skill_store)
                 owned_resources.append(skill_store)
+                from ctxforge.engine.services.skill_effectiveness_service import (
+                    SkillEffectivenessService,
+                )
+                from ctxforge.engine.services.skill_inheritance_service import (
+                    SkillInheritanceService,
+                )
                 from ctxforge.engine.services.skill_matcher import RegexSkillMatcher, SkillMatcher
                 from ctxforge.engine.services.skill_service import SkillService
                 
@@ -604,8 +615,51 @@ class EngineFactory:
                     skill_matcher = SkillMatcher()
                 
                 skill_service = SkillService(store=skill_store, matcher=skill_matcher)
+                skill_effectiveness_service = SkillEffectivenessService(skill_store=skill_store)
+                skill_inheritance_service = SkillInheritanceService(skill_store=skill_store)
         
         llm_provider = self._create_llm_provider(config)
+
+        if skill_service is not None and llm_provider is not None:
+            from ctxforge.engine.services.skill_evaluation_service import SkillEvaluationService
+            from ctxforge.engine.services.skill_generator_service import SkillGeneratorService
+            from ctxforge.engine.services.skill_lifecycle_service import SkillLifecycleService
+            from ctxforge.engine.services.skill_relationship_service import (
+                SkillRelationshipService,
+            )
+            from ctxforge.engine.services.skill_validator import SkillValidator
+
+            skill_evaluation_service = SkillEvaluationService(llm_provider=llm_provider)
+            skill_relationship_service = SkillRelationshipService(
+                llm_provider=llm_provider,
+                skill_store=skill_service._store,
+            )
+            skill_generator = SkillGeneratorService(
+                llm_provider=llm_provider,
+                skill_service=skill_service,
+            )
+            skill_lifecycle_service = SkillLifecycleService(
+                generator=skill_generator,
+                validator=SkillValidator(),
+                evaluator=skill_evaluation_service,
+                skill_service=skill_service,
+                relationship_service=skill_relationship_service,
+                effectiveness_service=skill_effectiveness_service,
+            )
+
+        # Consolidation service (when enabled and embedding provider is available)
+        consolidation_service = None
+        if (
+            getattr(config.consolidation, "enabled", False)
+            and embedding_provider is not None
+        ):
+            from ctxforge.engine.services.consolidation_service import ConsolidationService
+
+            consolidation_service = ConsolidationService(
+                memory_store=memory_store,
+                embedding_provider=embedding_provider,
+                config=config.consolidation,
+            )
 
         # Entropy gate for pre-extraction filtering
         entropy_gate = None
@@ -759,6 +813,7 @@ class EngineFactory:
             # Hierarchical memory & skills
             scoped_memory_service=scoped_memory_service,
             skill_service=skill_service,
+            skill_lifecycle_service=skill_lifecycle_service,
             owned_resources=owned_resources,
             # Entropy gate
             entropy_gate=entropy_gate,
@@ -768,6 +823,13 @@ class EngineFactory:
             integration_pipeline=integration_pipeline,
             memory_synthesizer=memory_synthesizer,
             personalization_metrics_service=personalization_metrics_service,
+            # Additional agent / RSI services
+            consolidation_service=consolidation_service,
+            preference_evolution_service=preference_evolution_service,
+            skill_inheritance_service=skill_inheritance_service,
+            skill_evaluation_service=skill_evaluation_service,
+            skill_effectiveness_service=skill_effectiveness_service,
+            skill_relationship_service=skill_relationship_service,
         )
 
     # ==========================================================================

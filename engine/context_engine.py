@@ -168,6 +168,17 @@ class CtxForge:
         memory_synthesizer: Optional[MemorySynthesizerService] = None,
         # Personalization metrics service
         personalization_metrics_service: Optional[PersonalizationMetricsService] = None,
+        # Additional agent/RSI services
+        consolidation_service: Optional[Any] = None,
+        preference_evolution_service: Optional[Any] = None,
+        context_delegator: Optional[Any] = None,
+        context_health_service: Optional[Any] = None,
+        timeline_service: Optional[Any] = None,
+        skill_execution_service: Optional[Any] = None,
+        skill_inheritance_service: Optional[Any] = None,
+        skill_evaluation_service: Optional[Any] = None,
+        skill_effectiveness_service: Optional[Any] = None,
+        skill_relationship_service: Optional[Any] = None,
     ):
         """
         Initialize the Context Engine with injected dependencies.
@@ -341,6 +352,28 @@ class CtxForge:
             personalization_metrics_service
         )
 
+        # Additional agent / RSI services (optional; facades supply safe defaults)
+        self._consolidation_service: Optional[Any] = consolidation_service
+        self._preference_evolution_service: Optional[Any] = preference_evolution_service
+        self._context_delegator: Optional[Any] = context_delegator
+        self._context_health_service: Optional[Any] = context_health_service
+        self._timeline_service: Optional[Any] = timeline_service
+        self._skill_execution_service: Optional[Any] = skill_execution_service
+        self._skill_inheritance_service: Optional[Any] = skill_inheritance_service
+        self._skill_evaluation_service: Optional[Any] = skill_evaluation_service
+        self._skill_effectiveness_service: Optional[Any] = skill_effectiveness_service
+        self._skill_relationship_service: Optional[Any] = skill_relationship_service
+
+        # Lazy-initialized domain facades & agent toolbox
+        self._memory_facade: Optional[Any] = None
+        self._session_facade: Optional[Any] = None
+        self._graph_facade: Optional[Any] = None
+        self._skill_facade: Optional[Any] = None
+        self._expertise_facade: Optional[Any] = None
+        self._multi_agent_facade: Optional[Any] = None
+        self._evolution_facade: Optional[Any] = None
+        self._agent_toolbox: Optional[Any] = None
+
         # Factory-owned resources that should be closed when the engine closes.
         self._owned_resources: List[Any] = list(owned_resources or [])
         
@@ -360,6 +393,92 @@ class CtxForge:
     def graph_service(self) -> Optional[GraphService]:
         """Get the graph service, if configured."""
         return self._graph_service
+
+    # =========================================================================
+    # DOMAIN FACADES & AGENT TOOLBOX (Multi-Agent & RSI Public API)
+    # =========================================================================
+
+    @property
+    def memory(self) -> Any:
+        """Active memory facade (search, remember, update, supersede, forget, consolidate)."""
+        if self._memory_facade is None:
+            from ctxforge.engine.facades.memory_facade import MemoryFacade
+
+            self._memory_facade = MemoryFacade(self)
+        return self._memory_facade
+
+    @property
+    def sessions(self) -> Any:
+        """Session & context-window facade (health, manage_context, timeline, compact)."""
+        if self._session_facade is None:
+            from ctxforge.engine.facades.session_facade import SessionFacade
+
+            self._session_facade = SessionFacade(
+                self,
+                context_health_service=self._context_health_service,
+                timeline_service=self._timeline_service,
+            )
+        return self._session_facade
+
+    @property
+    def graph(self) -> Any:
+        """Knowledge graph facade (search_nodes, search_edges, get_neighborhood)."""
+        if self._graph_facade is None:
+            from ctxforge.engine.facades.graph_facade import GraphFacade
+
+            self._graph_facade = GraphFacade(self)
+        return self._graph_facade
+
+    @property
+    def skills(self) -> Any:
+        """Skill lifecycle facade (discover, match, propose, evaluate, execute, promote, retire)."""
+        if self._skill_facade is None:
+            from ctxforge.engine.facades.skill_facade import SkillFacade
+
+            self._skill_facade = SkillFacade(self)
+        return self._skill_facade
+
+    @property
+    def expertise(self) -> Any:
+        """Expertise facade (retrieve, reflect_and_curate, snapshot, diff, rollback)."""
+        if self._expertise_facade is None:
+            from ctxforge.engine.facades.expertise_facade import ExpertiseFacade
+
+            self._expertise_facade = ExpertiseFacade(self)
+        return self._expertise_facade
+
+    @property
+    def agents(self) -> Any:
+        """Multi-agent facade (delegate_context, fork_session, merge_session, blackboard)."""
+        if self._multi_agent_facade is None:
+            from ctxforge.engine.facades.multi_agent_facade import MultiAgentFacade
+
+            self._multi_agent_facade = MultiAgentFacade(
+                self,
+                context_delegator=self._context_delegator,
+            )
+        return self._multi_agent_facade
+
+    @property
+    def evolution(self) -> Any:
+        """Recursive self-improvement harness (begin_cycle, commit_cycle, rollback_cycle, run_sleep_cycle)."""
+        if self._evolution_facade is None:
+            from ctxforge.engine.facades.evolution_facade import EvolutionFacade
+
+            self._evolution_facade = EvolutionFacade(self)
+        return self._evolution_facade
+
+    @property
+    def toolbox(self) -> Any:
+        """Agent-callable tool surface (OpenAI/Anthropic/LangChain/MCP schemas + dispatcher)."""
+        if self._agent_toolbox is None:
+            from ctxforge.tools.toolbox import AgentToolbox
+
+            self._agent_toolbox = AgentToolbox(
+                self,
+                approval_store=self._approval_store,
+            )
+        return self._agent_toolbox
     
     # =========================================================================
     # Fast-path index lazy-load

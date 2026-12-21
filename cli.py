@@ -41,6 +41,29 @@ def build_parser() -> argparse.ArgumentParser:
     p_rebuild.add_argument("--expertise", action="store_true", help="Rebuild expertise indexes (all expertise)")
     p_rebuild.add_argument("--memory", action="store_true", help="Rebuild memory index (requires --memory-user-id)")
 
+    p_mcp = sub.add_parser(
+        "mcp-server",
+        help="Start an MCP JSON-RPC stdio server exposing ctxforge agent tools",
+    )
+    p_mcp.add_argument("--config", help="Optional path to EngineConfig file (YAML/JSON)")
+    p_mcp.add_argument("--user-id", default="default-user", help="Trusted tenant user_id for tool invocations")
+    p_mcp.add_argument("--agent-id", default="mcp-agent", help="Logical agent_id for provenance")
+    p_mcp.add_argument(
+        "--role",
+        default="worker",
+        choices=["reader", "worker", "orchestrator", "evolver", "admin"],
+        help="Agent role controlling permitted tools (default: worker)",
+    )
+    p_mcp.add_argument(
+        "--preset",
+        default="full",
+        choices=["reader", "worker", "orchestrator", "evolver", "full"],
+        help="Tool preset to expose (default: full, further filtered by --role)",
+    )
+    p_mcp.add_argument("--project-id", help="Optional project_id scope")
+    p_mcp.add_argument("--team-id", help="Optional team_id blackboard namespace")
+    p_mcp.add_argument("--session-id", help="Optional default session_id")
+
     return parser
 
 
@@ -151,16 +174,55 @@ async def cmd_rebuild_indexes(
         await engine.close()
 
 
+async def cmd_mcp_server(
+    *,
+    config_path: Optional[str],
+    user_id: str,
+    agent_id: str,
+    role: str,
+    preset: str,
+    project_id: Optional[str],
+    team_id: Optional[str],
+    session_id: Optional[str],
+) -> int:
+    from ctxforge.core.agent_identity import AgentIdentity, AgentRole
+    from ctxforge.tools.mcp_adapter import MCPToolBridge
+    from ctxforge.tools.spec import ToolPreset
+
+    if config_path:
+        cfg = load_config(file_path=config_path)
+        engine = await EngineFactory().build(cfg)
+    else:
+        engine = await EngineFactory.create_default()
+
+    identity = AgentIdentity(
+        user_id=user_id,
+        agent_id=agent_id,
+        role=AgentRole(role),
+        project_id=project_id,
+        team_id=team_id,
+        session_id=session_id,
+    )
+    bridge = MCPToolBridge(
+        toolbox=engine.toolbox,
+        default_identity=identity,
+        preset=ToolPreset(preset),
+    )
+    try:
+        await bridge.run_stdio_server()
+        return 0
+    finally:
+        await engine.close()
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
 
     if args.command == "list-components":
         return cmd_list_components(as_json=bool(args.json), config_path=getattr(args, "config", None))
-
     if args.command == "validate-config":
         return cmd_validate_config(path=args.path, as_json=bool(args.json))
-
     if args.command == "rebuild-indexes":
         return asyncio.run(
             cmd_rebuild_indexes(
@@ -168,6 +230,19 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 memory_user_id=args.memory_user_id,
                 rebuild_expertise=bool(args.expertise),
                 rebuild_memory=bool(args.memory),
+            )
+        )
+    if args.command == "mcp-server":
+        return asyncio.run(
+            cmd_mcp_server(
+                config_path=args.config,
+                user_id=args.user_id,
+                agent_id=args.agent_id,
+                role=args.role,
+                preset=args.preset,
+                project_id=args.project_id,
+                team_id=args.team_id,
+                session_id=args.session_id,
             )
         )
 
