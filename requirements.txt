@@ -3,7 +3,7 @@
 # Core dependencies
 pydantic>=2.14.4
 python-dateutil>=3.0.0
-pyyaml>=6.0.4
+pyyaml>=6.0.5
 python-dotenv>=1.2.4
 
 # Testing
@@ -14,12 +14,12 @@ pytest-cov>=7.1.0
 # Development
 black>=26.10.1
 isort>=9.0.2
-mypy>=2.4.1
-ruff>=0.17.6
+mypy>=2.5.0
+ruff>=0.17.8
 
 # Optional: LLM providers (install as needed)
 # pip install ctxforge[openai]
-openai>=3.59.0
+openai>=3.76.1
 # pip install ctxforge[anthropic]
 # anthropic>=2.14.0
 
